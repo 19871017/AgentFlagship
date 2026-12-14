@@ -1,3 +1,4 @@
+import { tokenSourceLabel } from '../utils/flowEvents';
 import React from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { FileDiff, Loader2, RotateCcw, Terminal } from 'lucide-react';
@@ -52,9 +53,10 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
     thread.status === 'DISPATCHING' ||
     thread.status === 'REVIEWING' ||
     thread.status === 'REWORKING';
-  const threadUsedTokens = thread.usedTokens ?? quota.usedTokens ?? 0;
+  const threadUsedTokens = thread.usedTokens;
   const usageTone = getUsageVisualTone(threadUsedTokens, isRunningActive);
-  const usedTokensText = formatUsedTokensLabel(threadUsedTokens);
+  const usedTokensText = threadUsedTokens === undefined ? '暂无用量' : `${tokenSourceLabel(thread.tokenSource)} ${formatUsedTokensLabel(threadUsedTokens)}`;
+  const waitingForMember = thread.status === 'PENDING' && thread.latestLine.startsWith('等待指定成员');
   const progress =
     thread.status === 'DONE' ? 100 : Math.min(100, Math.max(0, Math.round(thread.progress)));
 
@@ -76,10 +78,10 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           ? '#10B981'
           : cliTheme.brandColor;
 
-  const hoverTitle = `${thread.agentName} · ${thread.title}\n模型: ${quota.modelId} · 已用 ${usedTokensText}${
-    (thread.promptTokens ?? quota.promptTokens) !== undefined
-      ? ` (输入 ${formatTokenCount(thread.promptTokens ?? quota.promptTokens ?? 0)} / 输出 ${formatTokenCount(
-          thread.completionTokens ?? quota.completionTokens ?? 0,
+  const hoverTitle = `${thread.agentName} · ${thread.title}\n模型: ${thread.modelId ?? quota.modelId} · ${usedTokensText}${
+    thread.promptTokens !== undefined
+      ? ` (输入 ${formatTokenCount(thread.promptTokens)} / 输出 ${formatTokenCount(
+          thread.completionTokens,
         )})`
       : ''
   }`;
@@ -201,14 +203,23 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
 
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="text-[13px] font-semibold font-mono-tabular text-ao-primary truncate leading-snug">
-            {formatShortModelName(quota.modelId)}
+            {thread.status === 'PENDING' ? thread.agentName : formatShortModelName(thread.modelId ?? quota.modelId)}
           </div>
           <div
             data-testid={`node-model-quota-${thread.id}`}
             className="text-[12px] font-mono-tabular font-medium truncate"
             style={{ color: usageTone.color }}
           >
-            {usedTokensText}
+            {waitingForMember ? (
+              <span className="nodrag flex gap-3">
+                {(['resume', 'abort'] as const).map(action => (
+                  <button key={action} type="button" className="hover:underline" onClick={e => {
+                    e.stopPropagation();
+                    void interveneThread(thread.id, { action });
+                  }}>{action === 'resume' ? '恢复' : '取消任务'}</button>
+                ))}
+              </span>
+            ) : usedTokensText}
           </div>
         </div>
       </div>

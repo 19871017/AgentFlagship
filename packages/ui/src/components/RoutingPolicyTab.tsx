@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SUPERVISOR_SYSTEM_PROMPT,
+  normalizePlanningTimeouts,
   DEFAULT_WORKER_DISPATCH_PREFACE,
   summarizeRoutingPool,
   type ManualFallbackModel,
@@ -109,9 +110,18 @@ export const RoutingPolicyTab: React.FC = () => {
     routingPolicy.maxTokensPerModel ?? 0,
   );
   const [workerCliOnly, setWorkerCliOnly] = useState(routingPolicy.workerCliOnly ?? true);
+  const [planningTimeoutSeconds, setPlanningTimeouts] = useState(() => normalizePlanningTimeouts(routingPolicy.planningTimeoutSeconds));
   const [workerTimeoutSeconds, setWorkerTimeoutSeconds] = useState(
     routingPolicy.workerTimeoutSeconds ?? 600,
   );
+  const [workerConcurrency, setWorkerConcurrency] = useState(
+    routingPolicy.workerConcurrency ?? 3,
+  );
+  const workspacePath = activeSession?.workspacePath ?? '';
+  const [cliReview, setCliReview] = useState(routingPolicy.cliReviewByWorkspace?.[workspacePath] === true);
+  const [approvedVerificationChecks, setApprovedVerificationChecks] = useState<
+    Array<'test' | 'typecheck' | 'build'>
+  >(routingPolicy.approvedVerificationChecksByWorkspace?.[workspacePath] ?? []);
   const [supervisorPreferredModel, setSupervisorPreferredModel] = useState(
     routingPolicy.supervisorPreferredModel ?? '',
   );
@@ -160,7 +170,15 @@ export const RoutingPolicyTab: React.FC = () => {
     setFallbackToCheapForWorkers(routingPolicy.fallbackToCheapForWorkers);
     setMaxTokensPerModel(routingPolicy.maxTokensPerModel ?? 0);
     setWorkerCliOnly(routingPolicy.workerCliOnly ?? true);
+    setPlanningTimeouts(normalizePlanningTimeouts(routingPolicy.planningTimeoutSeconds));
     setWorkerTimeoutSeconds(routingPolicy.workerTimeoutSeconds ?? 600);
+    setWorkerConcurrency(routingPolicy.workerConcurrency ?? 3);
+    setCliReview(routingPolicy.cliReviewByWorkspace?.[workspacePath] === true);
+    setApprovedVerificationChecks(
+      workspacePath
+        ? routingPolicy.approvedVerificationChecksByWorkspace?.[workspacePath] ?? []
+        : [],
+    );
     setSupervisorPreferredModel(routingPolicy.supervisorPreferredModel ?? '');
     setSupervisorSystemPrompt(
       routingPolicy.supervisorSystemPrompt ?? DEFAULT_SUPERVISOR_SYSTEM_PROMPT,
@@ -179,7 +197,7 @@ export const RoutingPolicyTab: React.FC = () => {
       setFbModelId(routingPolicy.manualFallback.modelId);
       setFbLabel(routingPolicy.manualFallback.label ?? '');
     }
-  }, [routingPolicy]);
+  }, [routingPolicy, workspacePath]);
 
   const cliAgents = useMemo(() => agents.filter((a) => a.kind === 'cli'), [agents]);
   const selectedProvider = useMemo(
@@ -204,7 +222,18 @@ export const RoutingPolicyTab: React.FC = () => {
       fallbackToCheapForWorkers,
       maxTokensPerModel,
       workerCliOnly,
+      planningTimeoutSeconds,
       workerTimeoutSeconds,
+      workerConcurrency,
+      ...(workspacePath
+        ? {
+            cliReviewByWorkspace: { ...routingPolicy.cliReviewByWorkspace, [workspacePath]: cliReview },
+            approvedVerificationChecksByWorkspace: {
+              ...routingPolicy.approvedVerificationChecksByWorkspace,
+              [workspacePath]: approvedVerificationChecks,
+            },
+          }
+        : {}),
       supervisorPreferredModel: supervisorPreferredModel.trim() || undefined,
       supervisorSystemPrompt:
         supervisorSystemPrompt.trim() || DEFAULT_SUPERVISOR_SYSTEM_PROMPT,
@@ -242,7 +271,12 @@ export const RoutingPolicyTab: React.FC = () => {
     fallbackToCheapForWorkers,
     maxTokensPerModel,
     workerCliOnly,
+    planningTimeoutSeconds,
     workerTimeoutSeconds,
+    workerConcurrency,
+    workspacePath,
+    approvedVerificationChecks,
+    cliReview,
     supervisorPreferredModel,
     fbKind,
     fbProviderId,
@@ -446,6 +480,64 @@ export const RoutingPolicyTab: React.FC = () => {
             checked={workerCliOnly}
             onChange={setWorkerCliOnly}
           />
+
+          {/* 单任务超时保护：直观分段按钮 */}
+          <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium text-ao-primary">子 Agent 并行数</div>
+              <div className="text-[11px] text-ao-muted mt-0.5">同时执行的子任务数量，范围 1–6</div>
+            </div>
+            <input
+              aria-label="子 Agent 并行数"
+              type="number"
+              min={1}
+              max={6}
+              step={1}
+              value={workerConcurrency}
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                if (Number.isFinite(value)) {
+                  setWorkerConcurrency(Math.max(1, Math.min(6, Math.round(value))));
+                }
+              }}
+              className="w-20 h-8 px-2 rounded-lg bg-ao-surface border border-ao-hairline text-[12px] text-ao-primary"
+            />
+          </div>
+
+          <div className="px-4 py-3 border-t border-ao-hairline">
+            <div className="text-[12.5px] font-medium text-ao-primary">自动验证批准 · 当前工作区</div>
+            <div className="mt-1 text-[11px] text-ao-muted break-all">
+              {workspacePath || '请先打开一个工作区'}
+            </div>
+            <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">
+              启用的检查会在隔离 worktree 中对提议的候选代码运行项目脚本。未勾选任何检查时，不会自动合并代码。
+            </p>
+            <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+              {(['test', 'typecheck', 'build'] as const).map((check) => (
+                <label key={check} className="inline-flex items-center gap-2 text-[12px] text-ao-primary">
+                  <input
+                    type="checkbox"
+                    checked={approvedVerificationChecks.includes(check)}
+                    disabled={!workspacePath}
+                    onChange={(event) => {
+                      setApprovedVerificationChecks((current) =>
+                        event.target.checked
+                          ? [...current, check]
+                          : current.filter((item) => item !== check),
+                      );
+                    }}
+                    className="w-3.5 h-3.5 rounded accent-emerald-500"
+                  />
+                  {check}
+                </label>
+              ))}
+            </div>
+            <label className="mt-3 flex items-start gap-2 text-[12px] text-ao-primary">
+              <input type="checkbox" checked={cliReview} disabled={!workspacePath}
+                onChange={event => setCliReview(event.target.checked)} className="mt-0.5 accent-emerald-500" />
+              <span>允许 Claude CLI 主控只读复核此工作区。候选 Diff、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。</span>
+            </label>
+          </div>
 
           {/* 单任务超时保护：直观分段按钮 */}
           <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -660,6 +752,19 @@ export const RoutingPolicyTab: React.FC = () => {
                   />
                 </div>
 
+                <fieldset className="col-span-full">
+                  <legend className="text-xs mb-2">规划超时（秒）· 总时限包含上下文、切换模型和一次结构修复</legend>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(['low', 'medium', 'high', 'total'] as const).map(key => (
+                      <label key={key} className="text-xs text-ao-secondary">
+                        {{ low: '低', medium: '中', high: '高', total: '总时限' }[key]}
+                        <input type="number" min={1} max={7200} className={inputClass}
+                          value={planningTimeoutSeconds[key]} data-testid={`planning-timeout-${key}`}
+                          onChange={event => setPlanningTimeouts(normalizePlanningTimeouts({ ...planningTimeoutSeconds, [key]: Number(event.target.value) }))} />
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
                 <div>
                   <label className="block text-[11px] text-ao-secondary mb-1">
                     精确超时秒数 (0=不限时)

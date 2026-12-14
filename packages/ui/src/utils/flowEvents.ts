@@ -1,0 +1,37 @@
+import type { ThreadNode, WsServerEvent } from '@agent-office/shared';
+
+export type FlowEvent = Extract<WsServerEvent, {type: 'THREAD_HANDOFF' | 'BATCH_REVIEW_UPDATED'}>;
+
+export function recordFlowEvent(events: FlowEvent[], incoming: FlowEvent): FlowEvent[] {
+  const previous = events.find(e => e.sessionId === incoming.sessionId && e.runId === incoming.runId &&
+    (incoming.type === 'BATCH_REVIEW_UPDATED' ? e.type === incoming.type :
+      e.type === incoming.type && e.fromThreadId === incoming.fromThreadId && e.toThreadId === incoming.toThreadId));
+  if (previous && previous.timestamp > incoming.timestamp) return events;
+  return [...events.filter(e => e !== previous), incoming].slice(-512);
+}
+
+export function flowSummary(threads: ThreadNode[], events: FlowEvent[]) {
+  const nodes = new Map(threads.map(t => [t.id, t]));
+  const reviews: Extract<FlowEvent, {type: 'BATCH_REVIEW_UPDATED'}>[] = [];
+  const handoffs: Extract<FlowEvent, {type: 'THREAD_HANDOFF'}>[] = [];
+  for (const event of events) {
+    const matches = (t?: ThreadNode) => t?.sessionId === event.sessionId && t.runId === event.runId;
+    if (event.type === 'BATCH_REVIEW_UPDATED') {
+      if (threads.some(matches)) reviews.push(event);
+    } else if (event.fromThreadId !== event.toThreadId && matches(nodes.get(event.fromThreadId)) && matches(nodes.get(event.toThreadId))) {
+      handoffs.push(event);
+    }
+  }
+  const running = threads.filter(t => t.status === 'RUNNING');
+  return {
+    total: threads.length,
+    members: new Set(running.map(t => t.agentId).filter(Boolean)).size,
+    running: running.length,
+    waiting: threads.filter(t => t.status === 'PENDING').length,
+    handoffs, reviews,
+  };
+}
+
+export function tokenSourceLabel(source: ThreadNode['tokenSource']) {
+  return source ? { estimated: '估算', api: 'API', cli: 'CLI', mixed: '混合' }[source] : '来源未知';
+}

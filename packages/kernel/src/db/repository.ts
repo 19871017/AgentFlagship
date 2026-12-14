@@ -1,8 +1,10 @@
+import { isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { getDatabaseSchemaVersion } from './database.js';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
+  normalizePlanningTimeouts,
   DEFAULT_OFFICE3D_DIY_CONFIG,
   type Attachment,
   type AttachmentKind,
@@ -232,6 +234,14 @@ export function maskApiKey(apiKey: string): string {
 /**
  * 基于 SQLite 的完整持久化仓库
  */
+export interface ManagedRunSnapshot {
+  runId?: string; sessionId: string; workspace: string; phase: string; threadIds: string[]; goal: string;
+  planId?: string; revisionCount?: number; originMessageId?: string; attachmentIds?: string[];
+  tasks?: PlanPayload['proposedTasks']; policy?: ModelRoutingPolicy; disablePrerequisites?: boolean;
+  lockedAgentIds?: Record<string, string>;
+  candidateBranch?: string; candidatePath?: string; candidateSha?: string; originalSha?: string; summary?: string;
+}
+
 export class KernelRepository {
   constructor(private readonly db: DatabaseSync) {}
 
@@ -693,6 +703,94 @@ export class KernelRepository {
   // ============================================================================
   // Thread Nodes
   // ============================================================================
+
+  /** 先获取写锁，再复查卡片版本。事务内不广播事件或启动工位。 */
+  persistPlanMessage(input: {
+    sessionId: string; supervisorId: string; supervisorName: string; plan: PlanPayload;
+    existingMessageId?: string; approvalMessageId?: string; lockedAgentIds?: Record<string, string>;
+  }): ChatMessage | null {
+    const { sessionId, plan, supervisorId, existingMessageId, approvalMessageId } = input;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const session = this.getSessionById(sessionId);
+      if (!session) throw new Error('方案所属会话不存在');
+      let message: ChatMessage | null;
+      if (approvalMessageId) {
+        const card = this.getMessageById(approvalMessageId);
+        if (card?.sessionId !== sessionId || card.type !== 'PLAN_APPROVAL_CARD' ||
+            card.planPayload?.planId !== plan.planId || card.planPayload.revisionCount !== plan.revisionCount) {
+          throw new Error('方案版本已变化，请刷新后重试。');
+        }
+        if (card.planPayload.status === 'APPROVED') {
+          this.db.exec('COMMIT');
+          return null;
+        }
+        if (card.planPayload.status !== 'PENDING') throw new Error('此方案已取消或已被修订，不能执行。');
+        message = this.updateMessage(approvalMessageId, { planPayload: plan });
+      } else {
+        const fields = {
+          type: (plan.status === 'PENDING' ? 'PLAN_APPROVAL_CARD' : 'SUPERVISOR_PLAN') as MessageType,
+          content: plan.planMarkdown, skillUsed: plan.skillName, planPayload: plan,
+        };
+        if (existingMessageId) {
+          const existing = this.getMessageById(existingMessageId);
+          if (existing?.sessionId !== sessionId || existing.senderId !== supervisorId || existing.planPayload) {
+            throw new Error('规划占位消息与当前会话不匹配');
+          }
+          message = this.updateMessage(existingMessageId, fields);
+        } else {
+          message = this.addMessage({ sessionId, senderId: supervisorId, senderName: input.supervisorName, attachments: [], ...fields });
+        }
+      }
+      if (!message) throw new Error('保存方案失败');
+      if (plan.status === 'APPROVED') {
+        if (!plan.runId || this.getManagedRun(plan.runId)) throw new Error('方案运行标识缺失或已占用');
+        this.saveManagedRun(plan.runId, {
+          sessionId, workspace: session.workspacePath, phase: 'PREPARING', threadIds: [],
+          planId: plan.planId, revisionCount: plan.revisionCount, originMessageId: plan.originMessageId,
+          goal: plan.originalGoal ?? plan.planMarkdown, attachmentIds: plan.attachmentIds ?? [],
+          disablePrerequisites: plan.disablePrerequisites, tasks: plan.proposedTasks,
+          lockedAgentIds: input.lockedAgentIds, policy: this.getModelRoutingPolicy(),
+        });
+      }
+      this.db.exec('COMMIT');
+      return message;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  getManagedRun(runId: string): ManagedRunSnapshot | null {
+    const row = this.db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(`orchestration_run:${runId}`);
+    return row ? safeParseJson<ManagedRunSnapshot | null>(row.value_json, null) : null;
+  }
+
+  saveManagedRun(runId: string, state: ManagedRunSnapshot): void {
+    const previous = this.getManagedRun(runId);
+    if (previous && previous.sessionId !== state.sessionId) throw new Error('运行与会话不匹配');
+    const snapshot = { ...previous, ...state, runId, originalSha: previous?.originalSha ?? state.originalSha };
+    this.db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)')
+      .run(`orchestration_run:${runId}`, JSON.stringify(snapshot), Date.now());
+  }
+
+  recoverManagedRuns(): void {
+    const rows = this.db.prepare("SELECT key, value_json FROM app_settings WHERE key GLOB 'orchestration_run:*'").all() as DbRow[];
+    for (const row of rows) {
+      const run = safeParseJson<Parameters<KernelRepository['saveManagedRun']>[1] | null>(row.value_json, null);
+      if (!run || !['PREPARING', 'RUNNING', 'REVIEWING', 'PUBLISHING'].includes(run.phase) || !this.getSessionById(run.sessionId)) continue;
+      for (const id of run.threadIds) {
+        const thread = this.getThreadById(id);
+        if (thread?.sessionId === run.sessionId && thread.status !== 'FAILED') {
+          this.updateThread(id, { status: 'FAILED', latestLine: '执行中断，需核对候选，未自动重跑' });
+        }
+      }
+      const note = `本轮执行因重启而中断，未自动重跑。${run.candidateBranch ? `候选分支：${run.candidateBranch}。` : ''}${run.candidatePath ? `候选工作树：${run.candidatePath}。` : ''}${run.phase === 'PUBLISHING' ? '重启前有合入操作，请先核对实际 Git 提交。' : ''}`;
+      this.saveManagedRun(asString(row.key).slice('orchestration_run:'.length), { ...run, phase: 'INTERRUPTED', summary: note });
+      this.updateSession(run.sessionId, { planStatus: 'IDLE' });
+      this.addMessage({ sessionId: run.sessionId, senderId: 'system', senderName: '恢复检查', type: 'SYSTEM_EVENT', content: note, attachments: [] });
+    }
+  }
 
   private mapThreadRow(row: DbRow): ThreadNode {
     const targetFiles = safeParseJson<string[]>(row.target_files_json, []);
@@ -1225,6 +1323,7 @@ export class KernelRepository {
       return {
         ...DEFAULT_MODEL_ROUTING_POLICY,
         ...parsed,
+        planningTimeoutSeconds: normalizePlanningTimeouts(parsed.planningTimeoutSeconds),
         exhaustedThresholdPercent:
           typeof parsed.exhaustedThresholdPercent === 'number' &&
           Number.isFinite(parsed.exhaustedThresholdPercent)
@@ -1246,6 +1345,29 @@ export class KernelRepository {
               ? 0
               : Math.max(30, Math.min(7200, Math.round(parsed.workerTimeoutSeconds)))
             : DEFAULT_MODEL_ROUTING_POLICY.workerTimeoutSeconds,
+        workerConcurrency:
+          typeof parsed.workerConcurrency === 'number' &&
+          Number.isFinite(parsed.workerConcurrency)
+            ? Math.max(1, Math.min(6, Math.round(parsed.workerConcurrency)))
+            : DEFAULT_MODEL_ROUTING_POLICY.workerConcurrency,
+        approvedVerificationChecksByWorkspace:
+          parsed.approvedVerificationChecksByWorkspace &&
+          typeof parsed.approvedVerificationChecksByWorkspace === 'object' &&
+          !Array.isArray(parsed.approvedVerificationChecksByWorkspace)
+            ? Object.fromEntries(
+                Object.entries(parsed.approvedVerificationChecksByWorkspace).flatMap(
+                  ([workspacePath, checks]) => {
+                    if (!workspacePath.trim() || !Array.isArray(checks)) return [];
+                    const validChecks = Array.from(
+                      new Set(checks.filter((check): check is 'test' | 'typecheck' | 'build' =>
+                        check === 'test' || check === 'typecheck' || check === 'build'
+                      )),
+                    );
+                    return validChecks.length > 0 ? [[workspacePath, validChecks]] : [];
+                  },
+                ),
+              )
+            : DEFAULT_MODEL_ROUTING_POLICY.approvedVerificationChecksByWorkspace,
         supervisorSystemPrompt:
           typeof parsed.supervisorSystemPrompt === 'string' &&
           parsed.supervisorSystemPrompt.trim()
@@ -1295,12 +1417,39 @@ export class KernelRepository {
       ...(patch.workerCliOnly !== undefined
         ? { workerCliOnly: Boolean(patch.workerCliOnly) }
         : {}),
+      planningTimeoutSeconds: normalizePlanningTimeouts(patch.planningTimeoutSeconds ?? current.planningTimeoutSeconds),
       ...(patch.workerTimeoutSeconds !== undefined && Number.isFinite(patch.workerTimeoutSeconds)
         ? {
             workerTimeoutSeconds:
               patch.workerTimeoutSeconds <= 0
                 ? 0
                 : Math.max(30, Math.min(7200, Math.round(patch.workerTimeoutSeconds))),
+          }
+        : {}),
+      ...(patch.workerConcurrency !== undefined && Number.isFinite(patch.workerConcurrency)
+        ? {
+            workerConcurrency: Math.max(1, Math.min(6, Math.round(patch.workerConcurrency))),
+          }
+        : {}),
+      ...(patch.cliReviewByWorkspace !== undefined ? {
+        cliReviewByWorkspace: Object.fromEntries(Object.entries(patch.cliReviewByWorkspace ?? {})
+          .filter(([workspace, enabled]) => isAbsolute(workspace) && enabled === true)),
+      } : {}),
+      ...(patch.approvedVerificationChecksByWorkspace !== undefined
+        ? {
+            approvedVerificationChecksByWorkspace: Object.fromEntries(
+              Object.entries(patch.approvedVerificationChecksByWorkspace).flatMap(
+                ([workspacePath, checks]) => {
+                  if (!workspacePath.trim() || !Array.isArray(checks)) return [];
+                  const validChecks = Array.from(
+                    new Set(checks.filter((check) =>
+                      check === 'test' || check === 'typecheck' || check === 'build'
+                    )),
+                  );
+                  return validChecks.length > 0 ? [[workspacePath, validChecks]] : [];
+                },
+              ),
+            ),
           }
         : {}),
       ...(patch.supervisorPreferredModel !== undefined

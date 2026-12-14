@@ -212,6 +212,7 @@ export async function startKernelServer(options?: {
   await quotaTracker.refreshAll(repo.listProviders(false), repo.listCustomAgents());
   const firstInstalledCli = initialCliStore.find((c) => c.installed)?.id ?? 'claude';
   repo.ensureDefaultSession(defaultWorkspacePath, firstInstalledCli);
+  repo.recoverManagedRuns();
 
   // 后台异步清理残留的孤儿 worktree 目录，避免占用磁盘空间
   const activeSessionIds = new Set(repo.listSessions().map((s) => s.id));

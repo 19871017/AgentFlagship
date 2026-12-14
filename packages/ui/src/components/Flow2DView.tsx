@@ -28,6 +28,7 @@ import {
   getUsageVisualTone,
   resolveAgentQuota,
 } from '../utils/modelQuota';
+import { flowSummary } from '../utils/flowEvents';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
 
@@ -56,7 +57,7 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 
   return (
     <div
-      title={`${data.displayName} · ${data.planStatusLabel}\n模型: ${data.modelName} · 已用 ${data.usedTokensText}`}
+      title={`${data.displayName} · ${data.planStatusLabel}\n模型: ${data.modelName} · ${data.usedTokensText}`}
       className="w-[196px] min-h-[76px] bg-ao-surface/95 backdrop-blur-sm border border-ao-strong rounded-[12px] px-3 py-2.5 flex items-center gap-2.5 select-none shadow-sm"
     >
       <div
@@ -105,9 +106,11 @@ const SupervisorNodeComponent: React.FC<NodeProps<SupervisorFlowNode>> = ({ data
 };
 
 interface DispatchEdgeData {
+  handoff?: boolean;
+  waitingReason?: string;
   threadId: string;
-  status: ThreadNode['status'];
-  attempt: number;
+  status?: ThreadNode['status'];
+  attempt?: number;
   reworkReason?: string;
   brandColor: string;
   theme: ResolvedTheme;
@@ -146,15 +149,15 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
   const brandColor = data?.brandColor ?? '#10B981';
   const isLight = data?.theme === 'light';
 
-  const isForwardStreaming = status === 'DISPATCHING' || status === 'RUNNING';
-  const isReverseReturn = status === 'REVIEWING' || status === 'REWORKING';
-  const isReworking = status === 'REWORKING';
+  const isForwardStreaming = !data?.handoff && (status === 'DISPATCHING' || status === 'RUNNING');
+  const isReverseReturn = !data?.handoff && status === 'REVIEWING';
+  const isReworking = !data?.handoff && status === 'REWORKING';
   const showReworkDetail =
-    isReworking || (attempt > 1 && status === 'FAILED' && Boolean(reworkReason));
+    isReworking || (!data?.handoff && attempt > 1 && status === 'FAILED' && Boolean(reworkReason));
   const isDone = status === 'DONE';
   const isFailed = status === 'FAILED';
 
-  const strokeColor = isReworking
+  const strokeColor = data?.handoff ? '#0D9488' : isReworking
     ? '#F97316'
     : isFailed
       ? '#EF4444'
@@ -170,14 +173,16 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
               ? 'rgba(15, 23, 42, 0.16)'
               : 'rgba(255, 255, 255, 0.14)';
 
-  const flowLabel =
+  const flowLabel = data?.handoff ? '已交接 ↓' :
     status === 'DISPATCHING'
       ? '派发中'
       : status === 'RUNNING'
-        ? '并行执行'
+        ? '执行中'
         : status === 'REVIEWING'
-          ? '回传验收'
-          : null;
+          ? '任务核验中'
+          : status === 'PENDING'
+            ? data?.waitingReason || '等待派发'
+            : null;
 
   return (
     <>
@@ -236,9 +241,10 @@ const DispatchEdgeComponent: React.FC<EdgeProps<DispatchFlowEdge>> = ({
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              pointerEvents: 'none',
+              pointerEvents: 'auto',
             }}
-            className="z-10 px-2 py-0.5 rounded-full bg-ao-glass backdrop-blur-sm border border-ao-hairline text-[11px] font-medium text-ao-secondary shadow-xs"
+            title={flowLabel}
+            className="z-10 max-w-[190px] truncate px-2 py-0.5 rounded-full bg-ao-glass backdrop-blur-sm border border-ao-hairline text-[11px] font-medium text-ao-secondary shadow-xs"
           >
             {flowLabel}
           </div>
@@ -385,6 +391,8 @@ const Flow2DInner: React.FC = () => {
     return runBatches.find((b) => b.runId === selectedRunId)?.threads ?? runBatches[0]?.threads ?? [];
   }, [runBatches, selectedRunId, threads]);
 
+  const events = useOfficeStore(s => s.flowEvents);
+  const summary = useMemo(() => flowSummary(visibleThreads, events), [visibleThreads, events]);
   const agentMap = useMemo(() => {
     const map = new Map<string, AgentInfo>();
     agents.forEach((a) => map.set(a.id, a));
@@ -416,7 +424,7 @@ const Flow2DInner: React.FC = () => {
 
   const { nodes, edges } = useMemo(() => {
     const planMeta = getPlanStatusMeta(activeSession?.planStatus ?? 'IDLE');
-    const supUsedTokens = supervisorQuota?.usedTokens ?? 0;
+    const supUsedTokens = supervisorQuota?.usedTokens;
     const supIsBusy =
       activeSession?.planStatus === 'PLANNING' ||
       activeSession?.planStatus === 'EXECUTING';
@@ -433,7 +441,7 @@ const Flow2DInner: React.FC = () => {
         agentKind: supervisor?.kind,
         displayName: supervisor?.displayName ?? '皇冠主控',
         modelName: formatShortModelName(supervisorQuota?.modelId ?? supervisor?.modelId ?? 'default'),
-        usedTokensText: formatUsedTokensLabel(supUsedTokens),
+        usedTokensText: supUsedTokens === undefined ? '暂无用量' : `${supervisor?.quota ? '累计含估算' : '估算'} ${formatUsedTokensLabel(supUsedTokens)}`,
         usageColor: supTone.color,
         planStatusLabel: planMeta.label,
         planStatusColor: planMeta.color,
@@ -465,6 +473,7 @@ const Flow2DInner: React.FC = () => {
         data: {
           threadId: thread.id,
           status: thread.status,
+          waitingReason: thread.latestLine,
           attempt: thread.attempt,
           reworkReason: thread.reworkReason,
           brandColor: cliTheme.brandColor,
@@ -473,6 +482,15 @@ const Flow2DInner: React.FC = () => {
       };
     });
 
+    for (const event of summary.handoffs) {
+      flowEdges.push({
+        id: `handoff-${event.fromThreadId}-${event.toThreadId}`,
+        source: event.fromThreadId,
+        target: event.toThreadId,
+        type: 'dispatchEdge',
+        data: { handoff: true, threadId: event.toThreadId, brandColor: '#0D9488', theme: resolvedTheme },
+      });
+    }
     const layoutedNodes = computeDagreLayout(supNode, taskNodes, flowEdges);
 
     return {
@@ -485,6 +503,8 @@ const Flow2DInner: React.FC = () => {
     supervisor?.kind,
     supervisor?.displayName,
     supervisor?.modelId,
+    supervisor?.quota,
+    summary.handoffs,
     supervisorQuota?.modelId,
     supervisorQuota?.usedTokens,
     visibleThreads,
@@ -497,8 +517,8 @@ const Flow2DInner: React.FC = () => {
     () =>
       `${activeSession?.id ?? ''}:${supervisor?.id ?? ''}:${selectedRunId}:${visibleThreads
         .map((t) => `${t.id}:${t.status}:${t.attempt}`)
-        .join('|')}`,
-    [activeSession?.id, selectedRunId, supervisor?.id, visibleThreads],
+        .join('|')}:${summary.handoffs.length}`,
+    [activeSession?.id, selectedRunId, supervisor?.id, visibleThreads, summary.handoffs.length],
   );
 
   useEffect(() => {
@@ -586,6 +606,18 @@ const Flow2DInner: React.FC = () => {
           >
             全部 ({threads.length})
           </button>
+        </div>
+      )}
+
+      {visibleThreads.length > 0 && (
+        <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-[11px] text-ao-secondary bg-ao-glass backdrop-blur-sm rounded-md px-2 py-1 w-fit max-w-[94%]">
+          <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
+          {summary.reviews.map(review => (
+            <span key={review.runId} title={review.reason}>
+              {selectedRunId === 'all' && `${runBatches.find(b => b.runId === review.runId)?.label} · `}
+              批次验收{{ REVIEWING: '中', PASSED: '通过', FAILED: '未通过', NEEDS_REWORK: '需返工' }[review.status]}
+            </span>
+          ))}
         </div>
       )}
 

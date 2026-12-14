@@ -16,6 +16,8 @@ export interface WorktreeContext {
   executionPath: string;
   /** 隔离分支名（仅 Git Worktree 模式） */
   branchName?: string;
+  /** 托管运行显式指定的起始提交 */
+  baseCommit?: string;
   /** 本次在 worktree 中建立的共享依赖软链相对路径清单（清理/合入前自动移除） */
   sharedLinks?: string[];
   /** .agentoffice.json setupCommands 执行附注 */
@@ -147,8 +149,29 @@ export class WorktreeManager {
   async prepareWorktree(
     workspacePath: string,
     sessionId: string,
-    threadId: string
+    threadId: string,
+    baseRef?: string,
   ): Promise<WorktreeContext> {
+    if (baseRef !== undefined) {
+      if (!await this.isGitRepoWithHead(workspacePath)) {
+        throw new Error('An explicit base ref requires a Git worktree with a valid HEAD');
+      }
+      if (![sessionId, threadId].every((id) => /^[a-zA-Z0-9_-]+$/.test(id))) {
+        throw new Error('Invalid Git worktree session or thread identifier');
+      }
+      const base = await runGit(workspacePath, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`]);
+      if (!base.ok) throw new Error(`Invalid Git worktree base ref: ${base.stderr.trim()}`);
+      const baseCommit = base.stdout.trim();
+      const executionPath = path.join(this.getWorktreesBaseDir(), sessionId, threadId);
+      const branchName = `agentoffice/${threadId}`;
+      if (fs.existsSync(executionPath)) throw new Error('The managed Git worktree already exists');
+      fs.mkdirSync(path.dirname(executionPath), { recursive: true });
+      const added = await runGit(workspacePath, ['worktree', 'add', '-b', branchName, executionPath, baseCommit]);
+      if (!added.ok) throw new Error(`Cannot create Git worktree from the explicit base: ${added.stderr.trim()}`);
+      // 托管运行不得继承原工作区的可写共享目录或执行其 setupCommands。
+      return { isGitWorktree: true, workspacePath, executionPath, branchName, baseCommit };
+    }
+
     const isGit = await this.isGitRepoWithHead(workspacePath);
     if (!isGit) {
       // 非 Git 目录：确保目标目录存在，若不存在则创建安全临时工作目录
