@@ -8,8 +8,8 @@ const overlaps = (a: string, b: string) => {
   return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 };
 
-export function validateTaskGraph(tasks: ProposedTask[], options?: { strict?: boolean }): ProposedTask[] {
-  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > 12) throw new Error('每轮方案必须包含 1–12 个子任务');
+export function validateTaskGraph(tasks: ProposedTask[], options?: { strict?: boolean; fullPlan?: boolean }): ProposedTask[] {
+  if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > (options?.fullPlan ? 120 : 12)) throw new Error('每轮方案必须包含 1–12 个子任务');
   const known = new Set<string>();
   const result = tasks.map((task) => {
     if (!task || !validId(task.id) || known.has(task.id)) throw new Error('任务 ID 无效或重复');
@@ -27,7 +27,10 @@ export function validateTaskGraph(tasks: ProposedTask[], options?: { strict?: bo
     return { ...task, targetFiles: task.targetFiles ?? [], dependsOn: [...new Set(task.dependsOn ?? [])] };
   });
   const byId = new Map(result.map(t => [t.id, t]));
+  const cache = new Map<string, Set<string>>();
   function closure(id: string, parents = new Set<string>()): Set<string> {
+    const cached = cache.get(id);
+    if (cached) return cached;
     if (parents.has(id)) throw new Error('任务依赖有循环');
     const task = byId.get(id);
     if (!task) throw new Error('任务依赖指向不存在的任务');
@@ -37,6 +40,7 @@ export function validateTaskGraph(tasks: ProposedTask[], options?: { strict?: bo
       all.add(dep);
       for (const ancestor of closure(dep, branch)) all.add(ancestor);
     }
+    cache.set(id, all);
     return all;
   }
   result.forEach(t => closure(t.id));
@@ -47,6 +51,7 @@ export function validateTaskGraph(tasks: ProposedTask[], options?: { strict?: bo
       if (!unsafe || closure(t.id).has(earlier.id) || closure(earlier.id).has(t.id)) continue;
       if (options?.strict) throw new Error('无依赖的任务写入范围重叠');
       t.dependsOn.push(earlier.id);
+      cache.clear();
     }
     const inherited = t.dependsOn.filter(dep => t.dependsOn.some(other => other !== dep && closure(other).has(dep)));
     t.dependsOn = t.dependsOn.filter(dep => !inherited.includes(dep));
@@ -55,21 +60,26 @@ export function validateTaskGraph(tasks: ProposedTask[], options?: { strict?: bo
 }
 
 export class ExecutionSlots {
+  private readonly providers = new Set<string>();
   private readonly agents = new Set<string>();
   private readonly workspaces = new Map<string, number>();
 
-  isBusy(agentId: string): boolean { return this.agents.has(agentId); }
+  isBusy(agentId: string, providerId?: string): boolean {
+    return this.agents.has(agentId) || (!!providerId && this.providers.has(providerId));
+  }
 
-  tryAcquire(workspace: string, agentId: string, limit = 3): (() => void) | undefined {
+  tryAcquire(workspace: string, agentId: string, limit = 3, providerId?: string): (() => void) | undefined {
     const count = this.workspaces.get(workspace) ?? 0;
-    if (this.agents.size >= 6 || count >= Math.max(1, Math.min(6, Number.isFinite(limit) ? Math.trunc(limit) : 3)) || this.agents.has(agentId)) return undefined;
+    if (this.agents.size >= 6 || count >= Math.max(1, Math.min(6, Number.isFinite(limit) ? Math.trunc(limit) : 3)) || this.isBusy(agentId, providerId)) return undefined;
     this.agents.add(agentId);
+    if (providerId) this.providers.add(providerId);
     this.workspaces.set(workspace, count + 1);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.agents.delete(agentId);
+      if (providerId) this.providers.delete(providerId);
       const remaining = (this.workspaces.get(workspace) ?? 1) - 1;
       if (remaining) this.workspaces.set(workspace, remaining);
       else this.workspaces.delete(workspace);

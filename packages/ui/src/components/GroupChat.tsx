@@ -772,17 +772,19 @@ const ExecutionFeedbackCard: React.FC<{
   const hasWarning =
     !isStreaming &&
     (Boolean(deliveryCheck && !deliveryCheck.passed) ||
+      /未合入|未授权|未确认合入|未生成可验收|候选已保留/.test(message.content) ||
       message.content.includes('❌') ||
       message.content.includes('未能完成') ||
       message.content.includes('未能通过') ||
       message.content.includes('⚠️'));
-  const cleanedReport = sanitizeSupervisorReport(message.content, isStreaming);
+  const managed = threads.some(t => t.id === message.linkedThreadId && t.runId?.startsWith('run_plan_'));
+  const cleanedReport = managed ? message.content : sanitizeSupervisorReport(message.content, isStreaming);
   const { processSummary, answerBody } = useMemo(
     () =>
-      isStreaming
+      isStreaming || managed
         ? { processSummary: '', answerBody: cleanedReport }
         : splitFeedbackSummaryAndBody(cleanedReport),
-    [cleanedReport, isStreaming],
+    [cleanedReport, isStreaming, managed],
   );
   const smoothReport = useSmoothStreamText(answerBody, isStreaming);
   const streamSplit = useMemo(
@@ -958,7 +960,7 @@ const ExecutionFeedbackCard: React.FC<{
           expanded || isStreaming ? 'max-h-none' : 'max-h-[460px]'
         }`}
       >
-        {isStreaming && !smoothReport ? (
+        {managed ? <div className="whitespace-pre-wrap break-words">{answerBody}</div> : isStreaming && !smoothReport ? (
           <div className="flex items-center gap-2 text-[12px] text-ao-muted py-1">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />
             <span>正在接收 Agent 实时流式响应...</span>
@@ -1131,7 +1133,7 @@ const PlanApprovalCard: React.FC<{
         ? '已提交修订'
         : plan.status === 'CANCELLED'
           ? '已取消'
-          : '待确认';
+          : plan.proposedTasks.length ? '待确认' : '规划受阻';
 
   // 非待确认状态的方案书默认收起为单行极简胶囊，避免与下方正式回答形成双卡堆叠
   if (!isPending && !cardExpanded) {
@@ -1143,7 +1145,8 @@ const PlanApprovalCard: React.FC<{
             style={{ backgroundColor: topLineColor }}
           />
           <span className="text-ao-secondary font-medium truncate">
-            {plan.skillName ? `执行方案 [${plan.skillName}]` : '执行方案'}
+            {plan.planningInfo?.source === 'template' ? '本地模板方案' : plan.skillName ? `执行方案 [${plan.skillName}]` : '执行方案'}
+            {plan.planningInfo && plan.planningInfo.stageCount > 1 && ` · 阶段 ${plan.planningInfo.stage}/${plan.planningInfo.stageCount}`}
           </span>
           <span style={{ color: topLineColor }} className="shrink-0 font-medium">
             · {statusText}
@@ -1171,10 +1174,14 @@ const PlanApprovalCard: React.FC<{
     );
   }
 
-  const handleApprove = async () => {
+  const handlePlanAction = async () => {
     setSubmitting(true);
     try {
-      await approvePlan(plan.planId, message.id);
+      if (plan.proposedTasks.length === 0) {
+        await revisePlan(plan.planId, '请保留原目标和附件，重新生成可执行方案。', message.id);
+        return;
+      }
+      await approvePlan(plan.planId, message.id, undefined, plan.revisionCount);
     } finally {
       setSubmitting(false);
     }
@@ -1285,6 +1292,35 @@ const PlanApprovalCard: React.FC<{
       </div>
 
       {/* 拟派发子任务列表（当前任务拆解主体，默认直观展示） */}
+      {plan.planningInfo && (
+        <div data-testid="plan-diagnostics" className="px-3.5 py-2 text-xs text-ao-secondary break-words border-b border-ao-hairline">
+          <div>
+            {{ api: 'API 规划', cli: 'CLI 规划', template: '本地模板（未调用模型）', blocked: '规划受阻' }[plan.planningInfo.source]}
+            {plan.planningInfo.model && ` · ${plan.planningInfo.model}`} · {plan.planningInfo.elapsedMs} ms
+            {plan.planningInfo.repaired && ' · 已修复结构'} · 第 {plan.planningInfo.stage}/{plan.planningInfo.stageCount} 阶段
+            {plan.previousStageSha && ` · 上阶段 ${plan.previousStageSha.slice(0, 12)}`}
+          </div>
+          {!!plan.remainingStages?.length && (
+            <details className="mt-1">
+              <summary className="cursor-pointer">后续 {plan.remainingStages.flat().length} 项将在前一阶段成功后逐阶段请求确认</summary>
+              {plan.remainingStages.map((stage, index) => <div key={index}>
+                第 {plan.planningInfo!.stage + index + 1} 阶段 · {stage.map(t => t.title).join('、')}
+              </div>)}
+            </details>
+          )}
+          {(plan.planningInfo.attempts.length > 0 || !!plan.planningDiagnostics?.length) && (
+            <details className="mt-1">
+              <summary className="cursor-pointer">规划记录与诊断</summary>
+              {plan.planningInfo.attempts.map((attempt, i) => <div key={i}>
+                {attempt.source.toUpperCase()} · {attempt.model} · {attempt.repair ? '结构修复' : '生成'} · {attempt.elapsedMs} ms ·
+                {{ ok: '成功', invalid: '结构无效', failed: '失败', timeout: '超时' }[attempt.result]}
+              </div>)}
+              {plan.planningDiagnostics?.map((reason, i) => <div key={i}>{reason}</div>)}
+            </details>
+          )}
+        </div>
+      )}
+
       {plan.proposedTasks.length > 0 && (
         <div className="px-3.5 py-3">
           <div className="text-[12px] text-ao-muted mb-1.5 flex items-center justify-between">
@@ -1393,11 +1429,11 @@ const PlanApprovalCard: React.FC<{
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => void handleApprove()}
+                onClick={() => void handlePlanAction()}
                 className="h-7 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[12px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
               >
-                <Check className="w-3.5 h-3.5" />
-                <span>确认方案，立即派发</span>
+                {plan.proposedTasks.length > 0 && <Check className="w-3.5 h-3.5" />}
+                <span>{plan.proposedTasks.length ? '确认方案，立即派发' : '重新规划'}</span>
               </button>
               <button
                 type="button"
@@ -1889,7 +1925,7 @@ export const GroupChat: React.FC = () => {
 
   // 历史/旧后端兜底：如果最新轮次已全部完成且消息中未含对应的 EXECUTION_FEEDBACK，则合成一条简洁结果反馈卡
   const showSyntheticLatestFeedback = useMemo(() => {
-    if (!latestBatch || latestBatch.threads.length === 0 || liveThreads.length > 0) {
+    if (!latestBatch || latestBatch.threads.some(t => t.runId?.startsWith('run_plan_')) || latestBatch.threads.length === 0 || liveThreads.length > 0) {
       return false;
     }
     const latestThreadIds = new Set(latestBatch.threads.map((t) => t.id));

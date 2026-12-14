@@ -1,3 +1,4 @@
+import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { create } from 'zustand';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
@@ -285,6 +286,7 @@ export interface OfficeStoreState {
   activeSession: SessionSummary | null;
   sessions: SessionSummary[];
   messages: ChatMessage[];
+  flowEvents: FlowEvent[];
   threads: ThreadNode[];
   agents: AgentInfo[];
   cliStore: CliStoreItem[];
@@ -408,7 +410,7 @@ export interface OfficeStoreState {
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
   uploadAttachment: (file: File) => Promise<Attachment>;
-  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[]) => Promise<void>;
+  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number) => Promise<void>;
   revisePlan: (planId: string, feedback: string, messageId?: string) => Promise<void>;
   cancelPlan: (planId: string, messageId?: string, reason?: string) => Promise<void>;
   stopAll: () => Promise<void>;
@@ -471,6 +473,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
   activeSession: null,
   sessions: [],
   messages: [],
+  flowEvents: [],
   threads: [],
   agents: [],
   cliStore: [],
@@ -721,6 +724,11 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
         set({ messages });
         break;
       }
+
+      case 'THREAD_HANDOFF':
+      case 'BATCH_REVIEW_UPDATED':
+        set({ flowEvents: recordFlowEvent(state.flowEvents, event) });
+        break;
 
       case 'THREAD_UPDATED': {
         const incoming = event.thread;
@@ -1219,12 +1227,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
     return res.attachment;
   },
 
-  approvePlan: async (planId, messageId, editedTasks) => {
+  approvePlan: async (planId, messageId, editedTasks, revisionCount) => {
     const active = get().activeSession;
     if (!active) return;
     set({ manualThreadLock: false, selectedRunId: 'latest' });
     try {
-      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks });
+      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount });
     } catch (err) {
       set({ errorBanner: err instanceof Error ? err.message : '确认方案失败' });
     }

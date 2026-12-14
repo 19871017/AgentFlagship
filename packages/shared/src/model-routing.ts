@@ -46,10 +46,24 @@ export const DEFAULT_SUPERVISOR_SYSTEM_PROMPT =
 export const DEFAULT_WORKER_DISPATCH_PREFACE =
   '[主控管理者派单指示] 你正在执行由皇冠主控拆解下发的工程子任务。请严守目标文件边界，先理清思路或定位根因再实施改动；完成时请用清晰、完整的中文 Markdown 说明你的分析结论、核心改动点与验证结果。严禁擅自新建 SUMMARY.md、REPORT.md、NOTES.md 等回答/总结类占位文档文件；但若用户明确要求制作或展示网页、HTML、SVG、组件或脚本等成品，必须在当前工作区实际保存对应的成品文件并在回复正文中附上完整可渲染代码块与文件路径。';
 
-/**
- * 分层成本感知与兜底模型路由策略配置
- */
+/** 各次模型请求及整体规划的时限，单位为秒。 */
+export const DEFAULT_PLANNING_TIMEOUTS = { low: 15, medium: 60, high: 120, total: 180 };
+export type PlanningTimeouts = typeof DEFAULT_PLANNING_TIMEOUTS;
+
+export function normalizePlanningTimeouts(input?: Partial<PlanningTimeouts>): PlanningTimeouts {
+  const result = { ...DEFAULT_PLANNING_TIMEOUTS };
+  for (const key of Object.keys(result) as (keyof PlanningTimeouts)[]) {
+    const value = input?.[key];
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      result[key] = Math.max(1, Math.min(7200, Math.round(value)));
+    }
+  }
+  return result;
+}
+
+/** 分层成本感知与兜底模型路由策略配置 */
 export interface ModelRoutingPolicy {
+  planningTimeoutSeconds?: PlanningTimeouts;
   /** 是否开启成本感知分层路由 */
   enabled: boolean;
   /** 主控 Agent 是否强制使用池中最强思考/旗舰模型进行项目拆解 */
@@ -69,6 +83,7 @@ export interface ModelRoutingPolicy {
   /** 最大并行子 Agent 数量（默认 3，范围 1–6） */
   workerConcurrency?: number;
   /** 按工作区显式批准的自动验证脚本 */
+  cliReviewByWorkspace?: Record<string, boolean>;
   approvedVerificationChecksByWorkspace?: Record<string, Array<'test' | 'typecheck' | 'build'>>;
   /** 可选：手工指定主控偏好的旗舰模型 ID */
   supervisorPreferredModel?: string;
@@ -90,6 +105,7 @@ export const DEFAULT_MODEL_ROUTING_POLICY: ModelRoutingPolicy = {
   exhaustedThresholdPercent: 0,
   maxTokensPerModel: 0,
   workerCliOnly: true,
+  planningTimeoutSeconds: DEFAULT_PLANNING_TIMEOUTS,
   workerTimeoutSeconds: 600,
   workerConcurrency: 3,
   approvedVerificationChecksByWorkspace: {},

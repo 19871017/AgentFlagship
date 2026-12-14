@@ -219,3 +219,157 @@ test('UI 给出 targetAgentId 时，点名后的 /plan 仍先规划且不刷新�
   assert.equal(refreshed, false);
   assert.deepEqual(calls, []);
 });
+
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('Claude 规划仅加载用户配置，保留工具隔离，拒绝错误和残缺结果', async (t) => {
+  const { orchestrator } = fixture(t, false);
+  const dir = mkdtempSync(join(tmpdir(), 'planner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const executablePath = join(dir, 'claude');
+  writeFileSync(executablePath, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const mode = args[1];
+if (mode === 'partial') console.log(JSON.stringify({type:'assistant',message:{content:[{type:'text',text:'partial'}]}}));
+else console.log(JSON.stringify({type:'result',subtype:'success',is_error:mode==='auth',result:mode==='auth'?'Not logged in':JSON.stringify(args)}));
+if(mode==='exit') process.exitCode=1;
+`, { mode: 0o755 });
+  let reason = '';
+  const run = (prompt: string, model = 'chatgpt-api/gpt-6.2-sol') =>
+    Orchestrator.prototype['tryRunCliPlanner'].call(orchestrator, { ...supervisor, executablePath }, prompt, dir, 'medium', model, undefined,
+      { toolFree: true, onFailure: (value: string) => { reason = value; } });
+  const args: string[] = JSON.parse((await run('ok'))!);
+  assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
+  assert.equal(args.includes('--model'), false);
+  assert.equal(args[args.indexOf('--tools') + 1], '');
+  assert.ok(args.includes('--strict-mcp-config') && args.includes('{"disableAllHooks":true}'));
+  for (const model of ['sonnet','claude-sonnet-4-20250514']) assert.ok(JSON.parse((await run('ok', model))!).includes(model));
+  assert.equal(await run('auth'), null);
+  assert.match(reason, /登录/);
+  assert.equal(await run('partial'), null);
+  assert.equal(await run('exit'), null);
+});
+
+import { readClaudePlanningResult } from '../src/supervisor/claude-planning.js';
+import { parsePlanJson } from '../src/supervisor/planning-json.js';
+
+test('超时、取消和模型错误不能派发任务', () => {
+  const ok = JSON.stringify({type:'result', subtype:'success', is_error:false, result:'{}'});
+  assert.match(readClaudePlanningResult(ok, 0, true, false, false).error!, /超时/);
+  assert.match(readClaudePlanningResult(ok, 0, false, true, false).error!, /取消/);
+  assert.match(readClaudePlanningResult('', 1, false, false, true).error!, /模型/);
+});
+
+test('真实 Claude CLI 隔离规划冒烟', { skip: !process.env.AGENT_TEST_CLAUDE_PATH }, async (t) => {
+  const { orchestrator, calls } = fixture(t, false);
+  const dir = mkdtempSync(join(tmpdir(), 'planner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prompt = '只输出一个 JSON 对象，规划在 hello.txt 中写一句问候，禁止执行。格式 ' + JSON.stringify({planMarkdown:'问候',proposedTasks:[{id:'hello',agentId:'worker',title:'写问候',role:'implement',dependsOn:[],executionSpec:'仅在 hello.txt 写一句问候',targetFiles:['hello.txt'],writeScope:['hello.txt'],acceptanceCriteria:['文件包含问候'],expectedArtifacts:['hello.txt']}]});
+  let failure = '';
+  const result = await Orchestrator.prototype['tryRunCliPlanner'].call(orchestrator, { ...supervisor, executablePath: process.env.AGENT_TEST_CLAUDE_PATH }, prompt, dir, 'medium', 'chatgpt-api/gpt-6.2-sol', undefined, {toolFree:true, onFailure: reason => { failure = reason; }});
+  assert.ok(result, failure);
+  assert.equal(parsePlanJson(result, [worker]).proposedTasks.length, 1);
+  assert.equal(calls.length, 0);
+});
+
+test('规划仅修复一次，保留跨阶段依赖、全部任务和诊断', async (t) => {
+  const { orchestrator, session, planMessages, repo } = fixture(t, false);
+  let attempts = 0;
+  Object.assign(orchestrator, { tryRunCliPlanner: async () => ++attempts === 1 ? 'broken' : JSON.stringify({
+    planMarkdown: '## 分阶段', proposedTasks: Array.from({ length: 25 }, (_, i) => ({
+      ...validTask, id: `t${i}`, dependsOn: i === 0 ? ['t24'] : [], writeScope: [`src/${i}.ts`],
+    })),
+  }) });
+  await orchestrator.handleUserMessage(session.id, { content: '/plan 重构管理后台设置页', thinkingMode: 'high' });
+  await settleUntil(() => !!planMessages().length);
+  const plan = planMessages()[0]?.planPayload;
+  assert.equal(attempts, 2);
+  assert.equal(plan?.planningInfo?.source, 'cli');
+  assert.equal(plan?.planningInfo?.repaired, true);
+  assert.ok(plan);
+  assert.equal(plan.proposedTasks.length, 12);
+  assert.equal(plan.planningInfo?.stageCount, 3);
+  assert.deepEqual(plan.remainingStages?.map(stage => stage.length), [12, 1]);
+  assert.deepEqual(plan.remainingStages?.[1]?.[0]?.dependsOn, ['t24']);
+  assert.equal(new Set([...plan.proposedTasks, ...plan.remainingStages!.flat()].map(t => t.id)).size, 25);
+  await orchestrator.approvePlan(session.id, { planId: plan.planId });
+  const runId = `run_${plan.planId}`;
+  await orchestrator['offerNextPlanStage'](session.id, runId, 'a'.repeat(40));
+  await orchestrator['offerNextPlanStage'](session.id, runId, 'a'.repeat(40));
+  assert.equal(planMessages().length, 2);
+  const next = planMessages()[1]?.planPayload;
+  assert.equal(next?.status, 'PENDING');
+  assert.equal(next?.previousStageSha, 'a'.repeat(40));
+  assert.equal(next?.planningInfo?.stage, 2);
+  assert.equal(next?.remainingStages?.length, 1);
+  assert.deepEqual(repo.getModelRoutingPolicy().planningTimeoutSeconds, { low: 15, medium: 60, high: 120, total: 180 });
+});
+
+test('设置的规划时限持久化并约束模型与修复调用', async (t) => {
+  const { orchestrator, repo, session, planMessages } = fixture(t, false);
+  const planningTimeoutSeconds = { low: 7, medium: 22, high: 31, total: 29 };
+  repo.saveModelRoutingPolicy({ planningTimeoutSeconds });
+  assert.deepEqual(repo.getModelRoutingPolicy().planningTimeoutSeconds, planningTimeoutSeconds);
+  const limits: number[] = [];
+  Object.assign(orchestrator, { tryRunCliPlanner: async (...args: unknown[]) => {
+    limits.push((args[6] as { timeoutMs: number }).timeoutMs);
+    return 'invalid';
+  } });
+  await orchestrator.handleUserMessage(session.id, { content: '/plan 重构管理后台', thinkingMode: 'high' });
+  await settleUntil(() => !!planMessages().length);
+  assert.equal(limits.length, 2);
+  assert.ok(limits[0] > 15000 && limits[0] <= 29000);
+  assert.equal(limits[1], 15000);
+  assert.equal(planMessages()[0]?.planPayload?.planningInfo?.source, 'blocked');
+});
+
+test('CLI 通过 stdin 接收大提示词，超时或取消丢弃输出', async (t) => {
+  const { orchestrator } = fixture(t, false);
+  const dir = mkdtempSync(join(tmpdir(), 'planner-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const executablePath = join(dir, 'claude');
+  writeFileSync(executablePath, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const text = require('node:fs').readFileSync(0, 'utf8');
+console.log(JSON.stringify({type:'result', subtype:'success', is_error:false, result:args[args.indexOf('--system-prompt')+1]+text.length}));
+if (text === 'stall') setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+  let reason = '';
+  const run = (text: string, timeoutMs: number, signal?: AbortSignal) =>
+    Orchestrator.prototype['tryRunCliPlanner'].call(orchestrator, { ...supervisor, executablePath }, text, dir, 'high', undefined, undefined,
+      { toolFree: true, systemPrompt: '系统', timeoutMs, signal, onFailure: error => { reason = error; } });
+  assert.equal(await run('长'.repeat(300000), 3000), '系统300000');
+  assert.equal(await run('stall', 120), null);
+  assert.match(reason, /超时/);
+  const controller = new AbortController();
+  const response = run('stall', 3000, controller.signal);
+  controller.abort();
+  assert.equal(await response, null);
+  assert.match(reason, /取消/);
+});
+
+test('停止规划中止 API，即使适配器无响应也不启动 CLI 或派发', async (t) => {
+  const { orchestrator, repo, session, planMessages, calls } = fixture(t, false);
+  let signal: AbortSignal | undefined;
+  let cliCalls = 0;
+  Object.assign(orchestrator['deps'].scanner, { clearAllRuntimeOverlays() {} });
+  Object.assign(orchestrator['deps'], { providerRouter: { generateResponse: ({ abortSignal }: { abortSignal: AbortSignal }) => {
+    signal = abortSignal;
+    return new Promise(() => {});
+  } } });
+  Object.assign(repo, { getProviderRawById: () => ({ apiKey: 'fixture' }) });
+  Object.assign(orchestrator, {
+    getAgents: () => [{ ...supervisor, kind: 'api', providerId: 'fixture' }, worker],
+    tryRunCliPlanner: async () => { cliCalls++; return null; },
+  });
+  const response = orchestrator.handleUserMessage(session.id, { content: '/plan 重构管理后台', thinkingMode: 'high' });
+  await settleUntil(() => !!signal);
+  await orchestrator.stopAll(session.id);
+  await response;
+  assert.equal(signal?.aborted, true);
+  assert.equal(cliCalls, 0);
+  assert.equal(planMessages().length, 0);
+  assert.deepEqual(calls, []);
+});

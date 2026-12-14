@@ -14,7 +14,7 @@ function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, {cwd, encoding: 'utf8', stdio: ['ignore','pipe','pipe']}).trim();
 }
 const agent = (id: string): AgentInfo => ({ id, name: id, displayName: id, installed: true, isSupervisor: id === 'supervisor', kind: 'cli', status:'IDLE', progress:0, modelId: 'test-free', executablePath: '/unit-test-cli' });
-function fixture(t: TestContext) {
+function fixture(t: TestContext, supervisorId = 'supervisor') {
   const root = mkdtempSync(path.join(os.tmpdir(), 'agentflagship-managed-'));
   const cwd = realpathSync(root);
   const oldHome = process.env.HOME;
@@ -26,13 +26,13 @@ function fixture(t: TestContext) {
   git(repoPath,'add','.'); git(repoPath,'commit','-m','fixture');
   const db = initDatabase(':memory:');
   const repo = new KernelRepository(db);
-  const session = repo.createSession({}, repoPath, 'supervisor');
+  const session = repo.createSession({}, repoPath, supervisorId);
   const orchestrator = new Orchestrator({repo, worktreeManager:new WorktreeManager(),
     scanner:{setAgentRuntimeOverlay() {}}, broadcast() {}, getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
   Object.assign(orchestrator, {getAgents:()=>['worker1','worker2','worker3','worker4','supervisor'].map(agent), broadcastAgentsUpdated() {}, listPrerequisiteSkills:()=>[]});
-  async function report() {
-    for (let i=0; i<400; i++) {
-      const message=repo.listMessagesBySession(session.id).find(m=>m.type==='EXECUTION_FEEDBACK');
+  async function report(index = 0) {
+    for (let i=0; i<(supervisorId === 'claude' ? 12000 : 400); i++) {
+      const message=repo.listMessagesBySession(session.id).filter(m=>m.type==='EXECUTION_FEEDBACK')[index];
       if (message) return message;
       await new Promise(r=>setTimeout(r,20));
     }
@@ -89,6 +89,17 @@ test('publishes only after actual project checks and a structured reviewer PASS'
   assert.match(report.content,/主控验收通过，已合入/);
   assert.ok(existsSync(path.join(f.root,'api.txt')));
   assert.equal(f.repo.getSessionById(f.session.id)?.planStatus,'COMPLETED');
+  const head = git(f.root,'rev-parse','HEAD');
+  Object.assign(f.orchestrator,{executeCliWorker: async (runtime:{assistantOutput:string})=>{
+    runtime.assistantOutput='已完成第二轮，已合入。'; return 0;
+  }});
+  const next = await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'第二轮',proposedTasks:[task('docs')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:next.planId});
+  const failed = await f.report(1);
+  assert.notEqual(failed.linkedThreadId,report.linkedThreadId);
+  assert.match(failed.content,/docs/);
+  assert.doesNotMatch(failed.content,/主控验收通过|已合入|check:test|已核对候选|api.txt/);
+  assert.equal(git(f.root,'rev-parse','HEAD'),head);
 });
 
 test('reopens only the task cited by the supervisor and reviews the changed SHA again', async t=>{
@@ -113,4 +124,60 @@ test('reopens only the task cited by the supervisor and reviews the changed SHA 
   assert.match(report.content,/主控验收通过，已合入/);
   assert.deepEqual([calls.get('api'),calls.get('docs')],[2,1]);
   assert.equal(new Set(reviewed).size,2);
+});
+
+test('Claude 复核只接受本工作区明确授权，撤销后不再发送候选', async t => {
+  const f = fixture(t);
+  const cli = agent('claude');
+  let calls = 0;
+  Object.assign(f.orchestrator, {
+    getAgents: () => [cli],
+    tryRunCliPlanner: async (member: AgentInfo, prompt: string, cwd: string, _level: string, _model: unknown, _session: unknown, hooks: {toolFree:boolean; systemPrompt:string}) => {
+      assert.equal(member.id, 'claude');
+      assert.notEqual(cwd, f.root);
+      assert.equal(hooks.toolFree, true);
+      assert.equal(hooks.systemPrompt, 'instructions');
+      assert.equal(prompt, 'candidate');
+      calls++;
+      return 'review';
+    },
+  });
+  const choose = () => f.orchestrator['getBatchReviewModel']({} as never, {
+    supervisorId:'claude', workspaceKey:f.root, policy:f.repo.getModelRoutingPolicy(),
+  } as never);
+  const request = {system:'instructions', prompt:'candidate', signal:new AbortController().signal};
+  assert.equal(choose(), undefined);
+  f.repo.saveModelRoutingPolicy({cliReviewByWorkspace:{[f.root]:true}});
+  const review = choose();
+  assert.ok(review);
+  assert.equal(await review(request), 'review');
+  f.repo.saveModelRoutingPolicy({cliReviewByWorkspace:{}});
+  await assert.rejects(review(request));
+  assert.equal(calls,1);
+});
+
+test('合成仓库中 Codex 返回文本，Claude 复核候选后合入', {skip: !process.env.AGENT_TEST_CLAUDE_PATH || !process.env.AGENT_TEST_CODEX_PATH}, async t => {
+  const home = process.env.HOME!;
+  const f = fixture(t, 'claude');
+  const tempHome = process.env.HOME!;
+  const cli = {...agent('claude'), isSupervisor:true, executablePath:process.env.AGENT_TEST_CLAUDE_PATH!};
+  const planner = f.orchestrator['tryRunCliPlanner'].bind(f.orchestrator);
+  f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']},cliReviewByWorkspace:{[f.root]:true}});
+  Object.assign(f.orchestrator, {
+    getAgents: () => [agent('worker1'),cli],
+    tryRunCliPlanner: async (...args: Parameters<typeof planner>) => {
+      process.env.HOME = home;
+      try { return await planner(...args); } finally { process.env.HOME = tempHome; }
+    },
+    executeCliWorker: async (runtime:{assistantOutput:string}, _a:AgentInfo, _th:unknown, dir:string) => {
+      const output = execFileSync(process.env.AGENT_TEST_CODEX_PATH!, ['exec','--ephemeral','--sandbox','read-only','--skip-git-repo-check','--ignore-user-config','Output only the literal text HELLO_API. Do not use tools.'], {cwd:dir, env:{...process.env,HOME:home},encoding:'utf8',timeout:60000,stdio:['ignore','pipe','ignore']}).trim();
+      assert.equal(output,'HELLO_API');
+      writeFileSync(path.join(dir,'api.txt'),output+'\n');
+      runtime.assistantOutput='已生成 api.txt，内容为 HELLO_API。'; return 0;
+    },
+  });
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'写入 api.txt',proposedTasks:[{...task('api'),executionSpec:'在 api.txt 写入 HELLO_API',acceptanceCriteria:['api.txt 包含 HELLO_API']}]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
+  assert.match((await f.report()).content,/主控验收通过，已合入/);
+  assert.equal(git(f.root,'show','HEAD:api.txt'),'HELLO_API');
 });

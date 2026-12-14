@@ -187,3 +187,18 @@ test('bounds check output without treating a large log as success evidence by it
   assert.equal(check.outputTruncated, true);
   assert.ok(Buffer.byteLength(check.output) <= 16 * 1024);
 });
+
+test('疑似敏感内容阻止候选发送，工作线程备注不外传敏感文本', async () => {
+  const marker = 'api_key="synthetic-private-value-for-test"';
+  let calls = 0;
+  const callModel = async ({prompt}) => {
+    calls++;
+    assert.ok(!prompt.includes(marker.split('"')[1]));
+    return JSON.stringify(pass);
+  };
+  const diff = {...reviewInput.diff, text:reviewInput.diff.text + '+' + marker};
+  assert.equal((await reviewRun({...reviewInput, diff}, {callModel})).verdict, 'BLOCKED');
+  assert.equal(calls,0);
+  assert.equal((await reviewRun({...reviewInput,workerSummaries:[{taskId:'T1',summary:marker}]}, {callModel})).verdict,'PASS');
+  assert.equal(calls,1);
+});

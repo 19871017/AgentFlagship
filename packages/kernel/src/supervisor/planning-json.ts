@@ -1,7 +1,7 @@
-import type { AgentInfo, ProposedTask } from '@agent-office/shared';
+import type { AgentInfo, ProposedTask, PlanPayload } from '@agent-office/shared';
 import { validateTaskGraph } from './task-graph.js';
 
-export interface PlanDraftResult {
+export interface PlanDraftResult extends Pick<PlanPayload, 'planningInfo' | 'remainingStages'> {
   planMarkdown: string;
   proposedTasks: ProposedTask[];
   graphVersion?: 1;
@@ -38,8 +38,8 @@ export function parsePlanJson(rawText: string, workers: AgentInfo[]): PlanDraftR
   }
   const parsed = asObject(raw);
   const planMarkdown = readText(parsed.planMarkdown, 'planMarkdown');
-  if (!Array.isArray(parsed.proposedTasks) || parsed.proposedTasks.length < 1 || parsed.proposedTasks.length > 12) {
-    throw new Error('proposedTasks 须为包含 1–12 个子任务的数组');
+  if (!Array.isArray(parsed.proposedTasks) || parsed.proposedTasks.length < 1 || parsed.proposedTasks.length > 120) {
+    throw new Error('proposedTasks 须为包含 1–120 个子任务的数组');
   }
   const tasks = parsed.proposedTasks.map((value: unknown, index): ProposedTask => {
     const task = asObject(value);
@@ -69,5 +69,19 @@ export function parsePlanJson(rawText: string, workers: AgentInfo[]): PlanDraftR
       estimatedOrder: index + 1,
     };
   });
-  return { planMarkdown, proposedTasks: validateTaskGraph(tasks, { strict: true }), graphVersion: 1 };
+  const graph = validateTaskGraph(tasks, { strict: true, fullPlan: true });
+  if (graph.length <= 12) return { planMarkdown, proposedTasks: graph, graphVersion: 1 };
+  // 先校验全图，再按拓扑顺序切分。保留后续阶段的跨阶段依赖以便核查。
+  const ordered: ProposedTask[] = [];
+  const seen = new Set<string>();
+  while (ordered.length < graph.length) {
+    const task = graph.find(t => !seen.has(t.id) && t.dependsOn?.every(id => seen.has(id)));
+    if (!task) throw new Error('任务图无法分阶段');
+    ordered.push({ ...task, estimatedOrder: ordered.length % 12 + 1 });
+    seen.add(task.id);
+  }
+  const proposedTasks = ordered.splice(0, 12);
+  const remainingStages: ProposedTask[][] = [];
+  while (ordered.length) remainingStages.push(ordered.splice(0, 12));
+  return { planMarkdown, proposedTasks, remainingStages, graphVersion: 1 };
 }

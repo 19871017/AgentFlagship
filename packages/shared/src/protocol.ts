@@ -3,6 +3,7 @@ import type {
   ManualFallbackModel,
   ModelRouteDecision,
   ModelRoutingPolicy,
+  PlanningTimeouts,
   ModelTier,
   RouteStage,
   RoutingPoolSummary,
@@ -81,6 +82,8 @@ export interface ProposedTask {
  * 两阶段方案审批卡片载荷
  */
 export interface PlanPayload {
+  /** 获批后与执行快照绑定的运行 ID */
+  runId?: string;
   /** 方案唯一标识 */
   planId: string;
   /** 方案当前审批状态 */
@@ -96,6 +99,19 @@ export interface PlanPayload {
   graphVersion?: 1;
   /** 规划阶段的失败与跳过原因；有阻塞时不产生拟派发任务 */
   planningDiagnostics?: string[];
+  planningInfo?: {
+    source: 'api' | 'cli' | 'template' | 'blocked';
+    model?: string;
+    elapsedMs: number;
+    repaired: boolean;
+    stage: number;
+    stageCount: number;
+    attempts: { source: 'api' | 'cli'; model: string; elapsedMs: number; repair: boolean; result: 'ok' | 'invalid' | 'failed' | 'timeout' }[];
+  };
+  /** 后续各阶段保留原图依赖，仅在上阶段成功后提出确认。 */
+  remainingStages?: ProposedTask[][];
+  previousStageSha?: string;
+  previousPlanId?: string;
   /** 本次规划匹配挂载的 Skill 名称 */
   skillName?: string;
   /** 本次规划生效的前置技能名称列表 */
@@ -297,6 +313,7 @@ export interface ThreadNode {
   routeReason?: string;
   /** 多级降级轨迹说明 */
   fallbackTrail?: string[];
+  tokenSource?: 'estimated' | 'api' | 'cli' | 'mixed';
   /** 本线程实时累计消耗的总 Token 数量 */
   usedTokens?: number;
   /** 本线程输入 Token 统计 */
@@ -381,6 +398,8 @@ export interface BootstrapPayload {
  * 服务端推送至前端的 WebSocket 事件联合类型
  */
 export type WsServerEvent =
+  | { type: 'THREAD_HANDOFF'; sessionId: string; runId: string; fromThreadId: string; toThreadId: string; timestamp: number }
+  | { type: 'BATCH_REVIEW_UPDATED'; sessionId: string; runId: string; status: 'REVIEWING' | 'PASSED' | 'FAILED' | 'NEEDS_REWORK'; reason?: string; timestamp: number }
   | { type: 'SESSION_UPDATED'; session: SessionSummary }
   | { type: 'MESSAGE_ADDED'; message: ChatMessage }
   | { type: 'MESSAGE_UPDATED'; message: ChatMessage }
@@ -487,6 +506,8 @@ export interface SendMessageRequest {
  * 确认方案并派发执行请求参数
  */
 export interface PlanApproveRequest {
+  /** 可选的乐观并发校验，旧客户端按独立方案 ID 确认 */
+  revisionCount?: number;
   /** 待确认的方案 ID */
   planId: string;
   /** 对应的消息卡片 ID */
@@ -694,10 +715,12 @@ export interface UpdateModelRoutingPolicyRequest {
   /** 是否仅在本地已安装 CLI 工具间调度子任务（不自动混入第三方 API 中转服务商） */
   workerCliOnly?: boolean;
   /** 子 Agent 单任务超时保护秒数（0 表示不限时，>0 范围建议 30~7200 秒） */
+  planningTimeoutSeconds?: PlanningTimeouts;
   workerTimeoutSeconds?: number;
   /** 最大并行子 Agent 数量（范围 1–6） */
   workerConcurrency?: number;
   /** 按工作区显式批准的自动验证脚本 */
+  cliReviewByWorkspace?: Record<string, boolean>;
   approvedVerificationChecksByWorkspace?: Record<string, Array<'test' | 'typecheck' | 'build'>>;
   supervisorPreferredModel?: string;
   /** 皇冠主控管理者人设（规划与直答的系统提示词） */

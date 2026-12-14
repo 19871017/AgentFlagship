@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_SUPERVISOR_SYSTEM_PROMPT,
+  normalizePlanningTimeouts,
   DEFAULT_WORKER_DISPATCH_PREFACE,
   summarizeRoutingPool,
   type ManualFallbackModel,
@@ -109,6 +110,7 @@ export const RoutingPolicyTab: React.FC = () => {
     routingPolicy.maxTokensPerModel ?? 0,
   );
   const [workerCliOnly, setWorkerCliOnly] = useState(routingPolicy.workerCliOnly ?? true);
+  const [planningTimeoutSeconds, setPlanningTimeouts] = useState(() => normalizePlanningTimeouts(routingPolicy.planningTimeoutSeconds));
   const [workerTimeoutSeconds, setWorkerTimeoutSeconds] = useState(
     routingPolicy.workerTimeoutSeconds ?? 600,
   );
@@ -116,6 +118,7 @@ export const RoutingPolicyTab: React.FC = () => {
     routingPolicy.workerConcurrency ?? 3,
   );
   const workspacePath = activeSession?.workspacePath ?? '';
+  const [cliReview, setCliReview] = useState(routingPolicy.cliReviewByWorkspace?.[workspacePath] === true);
   const [approvedVerificationChecks, setApprovedVerificationChecks] = useState<
     Array<'test' | 'typecheck' | 'build'>
   >(routingPolicy.approvedVerificationChecksByWorkspace?.[workspacePath] ?? []);
@@ -167,8 +170,10 @@ export const RoutingPolicyTab: React.FC = () => {
     setFallbackToCheapForWorkers(routingPolicy.fallbackToCheapForWorkers);
     setMaxTokensPerModel(routingPolicy.maxTokensPerModel ?? 0);
     setWorkerCliOnly(routingPolicy.workerCliOnly ?? true);
+    setPlanningTimeouts(normalizePlanningTimeouts(routingPolicy.planningTimeoutSeconds));
     setWorkerTimeoutSeconds(routingPolicy.workerTimeoutSeconds ?? 600);
     setWorkerConcurrency(routingPolicy.workerConcurrency ?? 3);
+    setCliReview(routingPolicy.cliReviewByWorkspace?.[workspacePath] === true);
     setApprovedVerificationChecks(
       workspacePath
         ? routingPolicy.approvedVerificationChecksByWorkspace?.[workspacePath] ?? []
@@ -217,10 +222,12 @@ export const RoutingPolicyTab: React.FC = () => {
       fallbackToCheapForWorkers,
       maxTokensPerModel,
       workerCliOnly,
+      planningTimeoutSeconds,
       workerTimeoutSeconds,
       workerConcurrency,
       ...(workspacePath
         ? {
+            cliReviewByWorkspace: { ...routingPolicy.cliReviewByWorkspace, [workspacePath]: cliReview },
             approvedVerificationChecksByWorkspace: {
               ...routingPolicy.approvedVerificationChecksByWorkspace,
               [workspacePath]: approvedVerificationChecks,
@@ -264,10 +271,12 @@ export const RoutingPolicyTab: React.FC = () => {
     fallbackToCheapForWorkers,
     maxTokensPerModel,
     workerCliOnly,
+    planningTimeoutSeconds,
     workerTimeoutSeconds,
     workerConcurrency,
     workspacePath,
     approvedVerificationChecks,
+    cliReview,
     supervisorPreferredModel,
     fbKind,
     fbProviderId,
@@ -523,6 +532,11 @@ export const RoutingPolicyTab: React.FC = () => {
                 </label>
               ))}
             </div>
+            <label className="mt-3 flex items-start gap-2 text-[12px] text-ao-primary">
+              <input type="checkbox" checked={cliReview} disabled={!workspacePath}
+                onChange={event => setCliReview(event.target.checked)} className="mt-0.5 accent-emerald-500" />
+              <span>允许 Claude CLI 主控只读复核此工作区。候选 Diff、目标和验收证据会发送给 CLI 配置的模型服务，可能产生费用。复核与已授权检查通过后可自动合入。</span>
+            </label>
           </div>
 
           {/* 单任务超时保护：直观分段按钮 */}
@@ -738,6 +752,19 @@ export const RoutingPolicyTab: React.FC = () => {
                   />
                 </div>
 
+                <fieldset className="col-span-full">
+                  <legend className="text-xs mb-2">规划超时（秒）· 总时限包含上下文、切换模型和一次结构修复</legend>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(['low', 'medium', 'high', 'total'] as const).map(key => (
+                      <label key={key} className="text-xs text-ao-secondary">
+                        {{ low: '低', medium: '中', high: '高', total: '总时限' }[key]}
+                        <input type="number" min={1} max={7200} className={inputClass}
+                          value={planningTimeoutSeconds[key]} data-testid={`planning-timeout-${key}`}
+                          onChange={event => setPlanningTimeouts(normalizePlanningTimeouts({ ...planningTimeoutSeconds, [key]: Number(event.target.value) }))} />
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
                 <div>
                   <label className="block text-[11px] text-ao-secondary mb-1">
                     精确超时秒数 (0=不限时)
