@@ -5,6 +5,7 @@ import { affectedTasks, alternatives, canResumeWith, explainAdjustment, roleMatc
 import { previewDispatch, resolveDispatch } from './dispatch-advice.js';
 import { projectInsights } from './project-insights.js';
 import { hasReview } from './delivery.js';
+import { criteriaFor, independent, qualityReport } from './quality.js';
 import type { RunAttempt, RunEvidence } from './run-evidence.js';
 import { tmpdir } from 'node:os';
 import { claudePlanningModel, readClaudePlanningResult } from './claude-planning.js';
@@ -3022,8 +3023,13 @@ export class Orchestrator implements SupervisorToolHandlers {
         const meter:CallEntry = {id:randomUUID(),role:'review',attempt:1+calls.filter(c=>c.role==='review').length,
           channel:'cli',model:this.findAgentByIdOrName(run.supervisorId,run.supervisorId)?.modelId ?? 'unknown',
           source:'estimated',status:'pending'};
-        const callModel = this.getBatchReviewModel(batch, run, meter);
-        if (!approved.length || !stillApproved() || !callModel) {
+        const eligible = independent(run.supervisorId,run.evidence.attempts);
+        run.evidence.quality = qualityReport(run.tasks,run.evidence.attempts,run.supervisorId,sha,approved,meter.attempt);
+        const callModel = eligible ? this.getBatchReviewModel(batch, run, meter) : undefined;
+        if (!eligible) {
+          run.evidence.blockReason = 'REVIEW_UNAVAILABLE';
+          result = '主控参与过本轮执行，不能复核自己的交付。已保留候选，请另选执行成员重新规划。';
+        } else if (!approved.length || !stillApproved() || !callModel) {
           run.evidence.blockReason = !approved.length || !stillApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
           result = !approved.length || !stillApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
         } else {
@@ -3052,7 +3058,7 @@ export class Orchestrator implements SupervisorToolHandlers {
           reviewEvent('REVIEWING');
           verdict = await reviewRun({
             objective: batch.userGoal, taskIds: run.tasks.map(t => t.id), candidateSha: sha, diff,
-            acceptanceCriteria: run.tasks.flatMap(t => (t.acceptanceCriteria?.length ? t.acceptanceCriteria : [t.title]).map((description, i) => ({ id: `${t.id}:${i + 1}`, description, taskIds: [t.id] }))),
+            acceptanceCriteria: criteriaFor(run.tasks),
             requiredChecks: approved, checks,
             workerSummaries: run.tasks.map(t => ({taskId: t.id, summary: this.deps.repo.getThreadById(run.threads.get(t.id)!)?.receipt?.outputExcerpt?.slice(0, 700) ?? ''})),
           }, { callModel:async request=>{
@@ -3069,8 +3075,14 @@ export class Orchestrator implements SupervisorToolHandlers {
             return response;
           }, timeoutMs: 120_000, signal: run.controller.signal });
           if(meter.status==='pending') meter.status=run.controller.signal.aborted?'interrupted':'failed';
+          run.evidence.quality = qualityReport(run.tasks,run.evidence.attempts,run.supervisorId,sha,approved,meter.attempt,verdict);
           run.evidence.review = {sha, checks: checks.filter(c => c.exitCode === 0).map(c => c.name),
             passed: verdict.verdict === 'PASS', reasons: verdict.reasons.map(r => r.message.slice(0, 300)).slice(0, 12)};
+          // 先对最终可持久化快照做一次与恢复入口相同的校验，再允许自动合入。
+          if (verdict.verdict === 'PASS') {
+            this.persistManagedRun(batch,'REVIEWING');
+            if (!hasReview(this.deps.repo.getManagedRun(batch.runId)!)) throw new Error('逐项验收证据未闭合');
+          }
           reviewedBySupervisor = verdict.verdict === 'PASS';
           reviewEvent(reviewedBySupervisor ? 'PASSED' : verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'FAILED', verdict.reasons[0]?.message.slice(0, 200));
           if (verdict.verdict === 'NEEDS_REWORK') {
@@ -3167,6 +3179,8 @@ export class Orchestrator implements SupervisorToolHandlers {
     for (const { id, thread } of threads) {
       const feedback = reasons.filter(reason => reason.taskIds.includes(id)).map(reason => [
         reason.message.slice(0, 500), `候选 SHA ${run.integration?.sourceRef}`,
+        ...criteriaFor(run.tasks).filter(c=>c.taskIds.includes(id) && reason.criterionIds.includes(c.id))
+          .map(c=>`仅修正 ${c.id}：${c.description.slice(0,300)}`),
         `证据 ${reason.evidenceIds.join('、')}`, `验收项 ${reason.criterionIds.join('、')}`,
       ].join(' · ')).join('；');
       const updated = this.deps.repo.updateThread(thread!.id, {
@@ -3176,7 +3190,10 @@ export class Orchestrator implements SupervisorToolHandlers {
       if (updated) this.emit({ type: 'THREAD_UPDATED', thread: updated });
       run.states.set(id, 'pending');
       run.commits.delete(id);
-      for (const attempt of run.evidence.attempts) if (attempt.taskId === id) attempt.invalidated = true;
+      for (const attempt of run.evidence.attempts) if (attempt.taskId === id && !attempt.invalidated) {
+        if (attempt.after) attempt.rework = targeted.has(id) ? 'direct' : 'downstream';
+        attempt.invalidated = true;
+      }
     }
     run.finalizing = false;
     this.persistManagedRun(batch, 'RUNNING');
@@ -3192,7 +3209,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       threadIds: batch.threadIds, goal: batch.userGoal,
       workspaceKey:run.workspaceKey, supervisorId:run.supervisorId, allowAutoPublish:run.allowAutoPublish,
       ...(phase === 'INTERRUPTED' && !run.cancelled && !run.controller.signal.aborted ? {interruptedPhase:'RUNNING'} : {}),
-      ...run.evidence, taskThreads: Object.fromEntries(run.threads), lockedAgentIds: Object.fromEntries(run.locks),
+      ...run.evidence, qualityRequired:true, taskThreads: Object.fromEntries(run.threads), lockedAgentIds: Object.fromEntries(run.locks),
       ...(run.integration ? {
         candidateBranch: run.integration.candidateBranch, candidatePath: run.integration.executionPath,
         candidateSha: run.integration.sourceRef, originalSha: run.integration.originalHead,
@@ -3524,7 +3541,9 @@ export class Orchestrator implements SupervisorToolHandlers {
       if (receipt.status === 'PASSED' && !runtime.abortedByUser) {
         const integration = managed.run.integration;
         if (!integration) throw new Error('候选工作树不存在');
-        await integration.stage(worktreeCtx, base, {writeScope:task.writeScope, onIntegrated:(before,after) => {
+        await integration.stage(worktreeCtx, base, {writeScope:task.writeScope, onIntegrated:(before,after,files) => {
+          attempt.fileCount = files.length;
+          attempt.files = files.slice(0,64).map(name=>name.slice(0,400));
           attempt.before = before;
           attempt.after = after;
           run.commits.set(task.id, after);

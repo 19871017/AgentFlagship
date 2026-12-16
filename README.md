@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.2 稳定构建
+# AgentFlagship · v1.6.0 稳定构建
 
-[v1.5.2 版本说明](./docs/releases/v1.5.2.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.6.0 版本说明](./docs/releases/v1.6.0.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -25,6 +25,12 @@
   ```
 
 ---
+
+## v1.6.0 · 逐条验收，定位真正需要返工的任务
+
+在「交付回执 → 逐条验收」查看标准、实际执行成员、提交、改动路径、检查引用与依赖后继。即使测试成功，主控自审或借用另一条标准的引用，也不能通过。查看「只看缺口」可定位遗漏；返工时分开记录直接责任与被动重验。
+
+[验收规则、使用示例与升级说明](./docs/releases/v1.6.0.md)
 
 ## v1.5.2 · 断点接力：保住已交付的工作，再决定由谁接手
 

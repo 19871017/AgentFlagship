@@ -1,3 +1,4 @@
+import { validQuality } from './quality.js';
 import { tally } from '@agent-office/shared';
 import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
 import type { ManagedRunSnapshot as Snapshot } from '../db/repository.js';
@@ -14,7 +15,7 @@ export function hasReview(run: Snapshot): boolean {
     review?.passed === true && review.sha === run.candidateSha && checks?.length &&
     Array.isArray(review.checks) && safeChecks(checks).length === checks.length &&
     review.checks.length === checks.length && checks.every(name => review.checks.includes(name)) &&
-    Array.isArray(review.reasons) && review.reasons.some(reason => typeof reason === 'string' && reason.trim()));
+    validQuality(run,checks) && Array.isArray(review.reasons) && review.reasons.some(reason => typeof reason === 'string' && reason.trim()));
 }
 
 export function returned(run: Snapshot) {
@@ -60,6 +61,8 @@ export function projectDelivery(run: Snapshot): DeliveryReceipt {
     preflight: candidate && run.preflight?.sha === candidate ? run.preflight : undefined,
     coverage: candidate && run.coverage?.sha === candidate ? run.coverage : undefined,
     impact: run.impact,
+    quality: candidate && run.quality?.sha===candidate && !active && !run.cancelled &&
+      (run.quality.state!=='passed' || merged || pending) ? run.quality : undefined,
     usage: run.calls?.length ? tally(run.calls) : undefined,
     baseline:full(run.originalSha), candidate,
     branch:run.candidateBranch?.match(/^agentoffice\/run-[a-zA-Z0-9_-]+$/)?.[0],

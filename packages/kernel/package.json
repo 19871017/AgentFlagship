@@ -1,6 +1,6 @@
 {
   "name": "@agent-office/kernel",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",

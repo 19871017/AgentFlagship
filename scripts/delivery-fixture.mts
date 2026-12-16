@@ -43,6 +43,33 @@ if(scenario==='ADVICE'){
     plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
       executionSpec:'按照方案交付',role:i?'docs':'implement',writeScope:[id+'.txt'],targetFiles:[id+'.txt'],dependsOn:[]}))}});
+} else if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
+  git('init','-q','-b','main');git('config','user.name','Fixture');git('config','user.email','demo@example.invalid');
+  writeFileSync(join(workspace,'package.json'),JSON.stringify({name:'sample',scripts:{test:'test -f api.txt && test -f docs.txt'}}));
+  git('add','.');git('commit','-qm','base');
+  const sessionId=session.id;
+  repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test']},cliReviewByWorkspace:{[workspace]:true}});
+  const tasks=['api','docs'].map((id,i)=>({id,agentId:'worker',title:i?'交付说明':'预约接口',role:'implement' as const,
+    writeScope:[id+'.txt'],targetFiles:[id+'.txt'],dependsOn:i?['api']:[],executionSpec:'按要求交付',
+    acceptanceCriteria:i?['文档包含失败示例']:['并发时只有一人成功','重复请求不再次扣减名额']}));
+  const agents=['worker',session.supervisorAgentId].map(id=>({id,displayName:id,name:id,kind:'cli',installed:true,
+    executablePath:'/fixture-only/'+id,isSupervisor:id===session.supervisorAgentId,status:'IDLE',progress:0,modelId:'test-free'}));
+  Object.assign(kernel.orchestrator,{getAgents:()=>agents,listPrerequisiteSkills:()=>[],
+    executeCliWorker:async (r:{assistantOutput:string},_a:unknown,th:{title:string},dir:string)=>{
+      writeFileSync(join(dir,th.title==='预约接口'?'api.txt':'docs.txt'),'SAMPLE_ONLY');
+      r.assistantOutput='已写入指定文件。';return 0;
+    },
+    getBatchReviewModel:()=>async({prompt}:{prompt:string})=>JSON.stringify({verdict:'PASS',candidateSha:JSON.parse(prompt).candidateSha,
+      reasons:tasks.flatMap(t=>t.acceptanceCriteria.map((_,i)=>({message:'合成验收样例',taskIds:[t.id],criterionIds:[t.id+':'+(i+1)],
+        evidenceIds:scenario==='QUALITY' && i===1?['diff']:['diff','check:test']})))}),
+  });
+  const plan=await kernel.orchestrator.proposeExecutionPlan({sessionId,planMarkdown:'核对预约交付',proposedTasks:tasks});
+  const key='run_'+plan.planId;
+  await kernel.orchestrator.approvePlan(sessionId,{planId:plan.planId});
+  for(let i=0;i<400 && !repo.getManagedRun(key)?.settled;i++) await new Promise(r=>setTimeout(r,40));
+  const run=repo.getManagedRun(key)!;
+  if (run.phase!==(scenario==='QUALITY'?'BLOCKED':'PUBLISHED'))throw new Error('验收状态不符：'+run.summary);
 } else if (scenario === 'RELAY') {
   const git = (...args:string[]) => execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main'); git('config','user.name','Fixture'); git('config','user.email','demo@example.invalid');

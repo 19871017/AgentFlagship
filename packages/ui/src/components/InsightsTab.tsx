@@ -84,13 +84,15 @@ function Report({data}:{data:ProjectInsights}) {
             <option value="all">全部角色</option>{[...new Set(profiles.map(m=>m.role))].map(k=><option key={k} value={k}>{roles[k]}</option>)}
           </select></div>
         <div className="overflow-auto max-h-52"><table className={table} data-testid="member-profiles">
-          <thead><tr><th className="text-left">成员 / 角色</th><th>任务</th><th>一次回传</th><th>有效回传</th><th>重试</th><th>中位时长</th></tr></thead>
+          <thead><tr><th className="text-left">成员 / 角色</th><th>任务</th><th>一次回传</th><th>有效回传</th><th>重试</th><th>中位时长</th><th>随批通过</th><th>直接返工</th><th>依赖重验</th><th>可核算费用</th></tr></thead>
           <tbody>{visible.map(m => <tr key={m.member+':'+m.role}>
             <td className="text-left"><strong className="text-ao-primary">{m.member==='other'?'其他成员合计':m.member}</strong> · {roles[m.role]}</td>
             <td>{m.tasks}</td><td>{m.first}</td><td>{m.returned}</td><td>{m.retried}</td><td>{time(m,m.tasks)}</td>
+            <td>{m.quality?.accepted??'—'}</td><td>{m.quality?.reworked??'—'}</td><td>{m.quality?.downstream??'—'}</td>
+            <td>{m.quality?.priced ? Object.entries(m.quality.amounts).map(([name,value])=>name+' '+value.toFixed(5)).join(' / ')+`（${m.quality.priced}/${m.tasks}）`:'未知'}</td>
           </tr>)}</tbody>
         </table></div>
-        <p className="mt-2">一次回传指无需重试且回执有效。成员回传不等于整批验收通过。</p>
+        <p className="mt-2">一次回传指无需重试且回执有效。成员回传不等于整批验收通过。质量项仅统计有逐条验收记录的任务；依赖重验不算直接返工。费用仅加总有完整计量的工作成员调用，括号内为可核算任务数 / 全部任务。</p>
       </div>
       <div className={card}>
         <div className="flex gap-2 flex-wrap justify-between items-center mb-2"><h3 className={heading}>单人和多人 · 同类任务对照</h3>
