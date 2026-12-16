@@ -75,7 +75,9 @@ function inspectRun(run: Snapshot) {
   const members = tasks.map(t => {
     const list = byTask.get(t.id)!;
     const agent = list[0].agentId;
-    return {member:supportsWorkspaceRole(agent) ? agent : 'other', role:roleOf(t.role),
+    const quality = receipt.quality?.tasks.find(item=>item.id===t.id);
+    const costs = receipt.usage?.rows.filter(c=>c.role==='worker' && c.task===t.id) ?? [];
+    return {quality, costs, member:supportsWorkspaceRole(agent) ? agent : 'other', role:roleOf(t.role),
       retried:list.length > 1, returned:valid.has(t.id), span:windowOf(list).span};
   });
   const observation: Observation = {
@@ -125,10 +127,23 @@ export function projectInsights(workspace: string, sessions: {id:string; workspa
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key)!.push(observation);
     }
-    for (const {member,role,retried,returned,span} of members) {
+    for (const {member,role,retried,returned,span,quality,costs} of members) {
       const key = member + ':' + role;
-      const entry = profiles.get(key) ?? {member,role,tasks:0,first:0,returned:0,retried:0,times:[] as number[]};
+      const entry: NonNullable<ReturnType<typeof profiles.get>> = profiles.get(key) ?? {member,role,tasks:0,first:0,returned:0,retried:0,times:[] as number[]};
       entry.tasks++;
+      if (quality) {
+        const q:NonNullable<typeof entry.quality>=entry.quality ??= {accepted:0,reworked:0,downstream:0,priced:0,amounts:{}};
+        if (observation.outcome==='merged' || observation.outcome==='passed') q.accepted++;
+        if (quality.directRework) q.reworked++;
+        if (quality.repeatedForDependency) q.downstream++;
+        if (costs.length===quality.attempts && costs.every(c=>c.rate && c.amount!==null)) {
+          q.priced++;
+          for (const c of costs) {
+            const currency=c.rate!.currency;
+            q.amounts[currency]=(q.amounts[currency]??0)+c.amount!;
+          }
+        }
+      }
       if (retried) entry.retried++;
       if (returned) { entry.returned++; if (!retried) entry.first++; }
       if (span !== null) entry.times.push(span);

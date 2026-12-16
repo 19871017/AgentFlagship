@@ -1,3 +1,4 @@
+import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
@@ -54,6 +55,7 @@ function exportReceipt(d: DeliveryReceipt) {
     branch,target,authorized,verified} = d;
   const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
+    ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
     ...(d.usage ? {usage:{...d.usage,rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
       ({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs}))}} : {})};
   const link = document.createElement('a');
@@ -109,9 +111,9 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [note,setNote] = useState('');
   const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const openSettings = useOfficeStore(s=>s.openSettings);
-  const [title,hint] = copy[d.reason];
-  const configure = ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
-  const replan = ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF'].includes(d.reason);
+  const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : copy[d.reason];
+  const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
+  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF'].includes(d.reason);
   const check = async () => {
     if (checking || !connected) return;
     setChecking(true);
@@ -145,7 +147,8 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
           </div>
         ))}
       </div>
-      <p>{hint}</p>
+      <p>{d.quality?.state==='conflict'?'主控参与过执行，未调用复核模型，也没有合入。':hint}</p>
+      {d.quality && <QualityMatrix key={d.quality.sha} report={d.quality} runId={d.runId} required={d.authorized}/>}
       {d.usage && <UsageCard usage={d.usage}/>}
       <Evidence item={d}/>
       <details>

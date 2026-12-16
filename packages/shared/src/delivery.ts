@@ -7,6 +7,7 @@ export interface DeliveryReceipt {
   preflight?: VerificationPlan;
   coverage?: DiffCoverage;
   impact?: ReviewImpact[];
+  quality?: QualityReport;
   sessionId: string;
   runId: string;
   revision: number;
@@ -54,4 +55,16 @@ export interface ReviewImpact {
   direct: string[];
   downstream: string[];
   threads: string[];
+}
+
+/** 仅在本机查看原验收标准、成员和文件；离线导出另做白名单投影。 */
+export interface QualityReport {
+  sha: string;
+  reviewer: string;
+  round: number;
+  state: 'passed' | 'conflict' | 'incomplete' | 'rework' | 'unchecked';
+  rows: {id:string; owner:string; label:string; diff:boolean; checks:string[];
+    status:'passed'|'missing'|'cited'|'rework'}[];
+  tasks: {id:string; member:string; commit:string; files:string[]; fileCount:number|null;
+    downstream:string[]; threads:string[]; attempts:number; directRework:boolean; repeatedForDependency:boolean}[];
 }

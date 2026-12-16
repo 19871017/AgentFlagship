@@ -336,7 +336,7 @@ export class RunIntegration {
 
   stage(ctx: WorktreeContext, expectedBase: string, options?: {
     writeScope?: string[];
-    onIntegrated?: (before: string, after: string) => void;
+    onIntegrated?: (before: string, after: string, files: string[]) => void;
   }): Promise<{ sha: string; filesChanged: boolean }> {
     return this.serialize(async () => {
       if (!ctx.isGitWorktree || !ctx.branchName) throw new Error('A Git child worktree and branch are required');
@@ -386,7 +386,7 @@ export class RunIntegration {
       await assertAncestor(cwd, child, snapshot);
       await assertHistoryScope(cwd, child, snapshot, scope);
       if (!await git(cwd, 'diff', '--name-only', '-z', expectedBase, snapshot, '--')) {
-        options?.onIntegrated?.(this.integratedSha, this.integratedSha);
+        options?.onIntegrated?.(this.integratedSha, this.integratedSha, []);
         return { sha: this.integratedSha, filesChanged: false };
       }
 
@@ -410,8 +410,8 @@ export class RunIntegration {
         throw new Error(`Git candidate merge failed for ${ctx.branchName}: ${detail(error)}`);
       }
       this.integratedSha = await head(this.executionPath);
-      const diff = await git(this.executionPath, 'diff', '--name-only', '-z', previous, this.integratedSha, '--');
-      options?.onIntegrated?.(previous, this.integratedSha);
+      const diff = await git(this.executionPath, 'diff', '--name-only', '-z', '--no-renames', previous, this.integratedSha, '--');
+      options?.onIntegrated?.(previous, this.integratedSha, paths(diff));
       return { sha: this.integratedSha, filesChanged: diff.length > 0 };
     });
   }

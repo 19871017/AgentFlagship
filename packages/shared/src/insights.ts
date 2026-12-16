@@ -2,6 +2,7 @@
 export type WorkRole = 'design' | 'implement' | 'verify' | 'docs' | 'other';
 export interface MemberProfile {
   member: string;
+  quality?: { accepted:number; reworked:number; downstream:number; priced:number; amounts:Partial<Record<'USD'|'CNY',number>> };
   role: WorkRole;
   tasks: number;
   first: number;

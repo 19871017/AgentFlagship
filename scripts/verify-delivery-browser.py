@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright, expect
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp())
 out.mkdir(exist_ok=True,parents=True)
-cases=['RELAY','INSIGHTS','ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
+cases=['QUALITY','QUALITY_PASS','RELAY','INSIGHTS','ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
 
 def verify_bench(page,width):
     page.locator('[data-testid=rail-settings-button]:visible').first.click()
@@ -169,6 +169,35 @@ def verify_dispatch(page,url,width):
     assert not page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
     print('PASS project history, lesson, accept, decline, override, reset, approval payload',width,flush=True)
 
+def verify_quality(page, case, width):
+    card=page.get_by_test_id('delivery-card').first
+    panel=card.get_by_test_id('quality-matrix')
+    panel.locator('summary').first.click()
+    passed=case=='QUALITY_PASS'
+    expect(panel).to_contain_text('3/3 通过' if passed else '0/3 通过')
+    expect(panel).to_contain_text('重复请求不再次扣减名额')
+    expect(panel).to_contain_text('文档包含失败示例')
+    jump=panel.get_by_role('button',name='定位下游')
+    jump.click()
+    panel.get_by_role('button',name='取消高亮').click()
+    panel.get_by_text('任务交付差异',exact=False).first.click()
+    expect(panel.get_by_text('api.txt',exact=True)).to_be_visible()
+    panel.screenshot(path=str(out/f'{case}-{width}.png'))
+    if not passed:
+        expect(panel).to_contain_text('缺 test')
+        panel.get_by_role('button',name='只看缺口').click()
+        expect(panel).not_to_contain_text('文档包含失败示例')
+        expect(panel).to_contain_text('重复请求不再次扣减名额')
+        panel.get_by_role('button',name='显示全部').click()
+    with page.expect_download() as dl:
+        card.get_by_text('导出接班单').click()
+    text=dl.value.path().read_text()
+    assert all(k not in text for k in ['重复请求','预约接口','交付说明','文档包含','api.txt','SAMPLE_ONLY','合成验收样例','/tmp/'])
+    report=json.loads(text)['quality']
+    assert len(report['rows'])==3 and report['tasks'][0]['downstream']==[2]
+    assert report['state']==('passed' if passed else 'incomplete')
+    print('PASS',case,width,'matrix, gaps, graph, file paths, redacted export',flush=True)
+
 def verify_relay(page, url, width):
     card=page.locator('article:visible').filter(has=page.get_by_role('heading',name='断点接力'))
     expect(card).to_have_count(1)
@@ -207,6 +236,12 @@ def verify(browser, case):
             sock.bind(('127.0.0.1',0))
             port=sock.getsockname()[1]
         env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
+        if case in ('QUALITY','QUALITY_PASS'):
+            bindir=Path(temp)/'bin'
+            bindir.mkdir()
+            for tool in ['node','npm']:
+                (bindir/tool).symlink_to(shutil.which(tool))
+            env['PATH']=str(bindir)+os.pathsep+env['PATH']
         proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
             'scripts/delivery-fixture.mts',str(port),case],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
         url=f'http://127.0.0.1:{port}/'
@@ -220,6 +255,11 @@ def verify(browser, case):
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
                 page.goto(url,wait_until='domcontentloaded')
                 page.get_by_text('内核已连接',exact=True).first.wait_for()
+                if case in ['QUALITY','QUALITY_PASS']:
+                    verify_quality(page,case,width)
+                    assert not issues,issues
+                    page.close()
+                    continue
                 if case=='RELAY':
                     verify_relay(page,url,width)
                     assert not issues,issues
@@ -346,6 +386,6 @@ def verify(browser, case):
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     try:
-        for case in (['RELAY'] if '--relay-only' in sys.argv else ['ADVICE'] if '--advice-only' in sys.argv else ['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
+        for case in (['QUALITY','QUALITY_PASS'] if '--quality-only' in sys.argv else ['RELAY'] if '--relay-only' in sys.argv else ['ADVICE'] if '--advice-only' in sys.argv else ['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
     finally:
         browser.close()
