@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -115,21 +116,27 @@ test('reopens only the task cited by the supervisor and reviews the changed SHA 
     getBatchReviewModel:()=>async ({prompt}:{prompt:string})=>{
       const sha=prompt.match(/"candidateSha"\s*:\s*"([a-f0-9]{40})"/)?.[1]; assert.ok(sha); reviewed.push(sha);
       const reason=(taskId:string)=>({message:'基于候选差异和测试记录',evidenceIds:['diff','check:test'],taskIds:[taskId],criterionIds:[`${taskId}:1`]});
-      return JSON.stringify({verdict:reviewed.length===1?'NEEDS_REWORK':'PASS',candidateSha:sha,reasons:reviewed.length===1?[reason('api')]:['api','docs'].map(reason)});
+      return JSON.stringify({verdict:reviewed.length===1?'NEEDS_REWORK':'PASS',candidateSha:sha,reasons:reviewed.length===1?[reason('api')]:['api','docs','client'].map(reason)});
     },
   });
-  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'协作实施',proposedTasks:[task('api'),task('docs')]});
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'协作实施',proposedTasks:[task('api'),task('docs'),task('client',['client.txt'],['api'])]});
   await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
   const report=await f.report();
   assert.match(report.content,/主控验收通过，已合入/);
   assert.deepEqual([calls.get('api'),calls.get('docs')],[2,1]);
   assert.equal(new Set(reviewed).size,2);
   const snapshot=f.repo.getManagedRun(`run_${plan.planId}`)!;
-  assert.equal(snapshot.attempts?.length,3);
+  assert.equal(snapshot.attempts?.length,5);
   assert.equal(snapshot.attempts?.find(a=>a.taskId==='api')?.invalidated,true);
   assert.equal(snapshot.review?.sha,reviewed[1]);
   assert.equal(snapshot.publishIntent,reviewed[1]);
   assert.ok(snapshot.attempts?.every(a=>a.exitedAt && a.before && a.after && a.receipt));
+  assert.equal(calls.get('client'),2);
+  assert.deepEqual(snapshot.impact?.[0].downstream,['client']);
+  assert.deepEqual(snapshot.impact?.[0].direct,['api']);
+  assert.equal(snapshot.impact?.[0].sha,reviewed[0]);
+  assert.deepEqual(snapshot.preflight?.results,[{name:'test',exitCode:0,status:'passed'}]);
+  console.log('AF17',JSON.stringify({reviewed,calls:[...calls],impact:snapshot.impact}));
   assert.ok(snapshot.feedbackId);
   assert.ok(snapshot.settled);
 });
@@ -255,16 +262,33 @@ import { readFileSync, unlinkSync } from 'node:fs';
 
 for (const [scenario, reason] of [
   ['normal','MERGED'], ['unauthorized','CHECK_PERMISSION'], ['draft','AWAITING_MERGE'],
-  ['missing','MISSING_DEPENDENCY'], ['oversize','INCOMPLETE_DIFF'], ['assertion','REWORK'],
+  ['missing','MISSING_DEPENDENCY'], ['prepare','MISSING_DEPENDENCY'], ['oversize','INCOMPLETE_DIFF'], ['assertion','REWORK'],
 ] as const) {
   test('交接单 · 两阶段 ' + scenario, {timeout:30000}, async t => {
     const f = fixture(t);
     const {repo,orchestrator,root,session:{id:sessionId}} = f;
-    if (scenario === 'missing' || scenario === 'assertion') {
+    if (['prepare','missing','assertion'].includes(scenario)) {
       writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'example', scripts:{test:'node check.cjs'},
         devDependencies:{'af-fixture-only':'1.0.0'}}));
-      writeFileSync(path.join(root,'check.cjs'), scenario === 'missing'
+      writeFileSync(path.join(root,'check.cjs'), scenario !== 'assertion'
         ? "require('af-fixture-only')" : "require('node:assert/strict').equal(2,3)");
+      if (scenario === 'prepare') {
+        const dir = path.join(os.homedir(),'pack');
+        mkdirSync(dir);
+        writeFileSync(path.join(dir,'package.json'),JSON.stringify({name:'af-fixture-only',version:'1.0.0'}));
+        writeFileSync(path.join(dir,'index.js'),'module.exports = true;');
+        const npm = (...args:string[])=>execFileSync('npm',args,{cwd:dir,encoding:'utf8',env:{
+          PATH:process.env.PATH, HOME:os.homedir(),npm_config_offline:'true',npm_config_ignore_scripts:'true'}});
+        npm('pack','--silent');
+        const tar = 'af-fixture-only-1.0.0.tgz';
+        npm('cache','add','./'+tar);
+        const integrity = 'sha512-'+createHash('sha512').update(readFileSync(path.join(dir,tar))).digest('base64');
+        writeFileSync(path.join(root,'package-lock.json'),JSON.stringify({lockfileVersion:3,packages:{
+          '':{name:'example',devDependencies:{'af-fixture-only':'1.0.0'}},
+          'node_modules/af-fixture-only':{version:'1.0.0',integrity,resolved:'https://registry.npmjs.org/af-fixture-only/-/'+tar}
+        }}));
+        git(root,'add','package-lock.json');
+      }
       git(root,'commit','-am','prepare checks');
     }
     const base = git(root,'rev-parse','HEAD');
@@ -305,6 +329,27 @@ for (const [scenario, reason] of [
     assert.equal(writes,1);
     assert.equal(reviews,['normal','draft'].includes(scenario)?1:0);
     console.log('AF01',JSON.stringify({scenario,reason,base,sha,target,writes,reviews,receipt}));
+    if (scenario === 'oversize' && process.env.AF_SHADOW_DIFF !== '0') {
+      assert.equal(receipt.coverage?.blocks.length,3);
+      assert.ok(receipt.coverage?.blocks.every(b=>b.sha===sha && b.files?.[0]===0));
+      assert.equal(receipt.coverage?.readable,false);
+    }
+    if (scenario === 'prepare') {
+      const preview = (await orchestrator.recoveryPreviews(sessionId))[0];
+      assert.ok(preview?.actions.includes('prepare'),JSON.stringify({preview,plan:receipt.preflight,summary:get().summary}));
+      const request = {action:'prepare',revision:preview.revision,expectedSha:sha,idempotencyKey:'offline-test'};
+      await assert.rejects(orchestrator.confirmRecovery(sessionId,runId,{...request,expectedSha:base}));
+      await orchestrator.confirmRecovery(sessionId,runId,request);
+      await f.report(1);
+      assert.equal(get().phase,'REVIEWED',JSON.stringify([get().summary,get().preflight]));
+      assert.equal(get().review?.sha,sha);
+      assert.equal(git(root,'rev-parse','HEAD'),base);
+      assert.equal(existsSync(path.join(root,'node_modules')),false);
+      assert.equal(existsSync(path.join(get().candidatePath!,'node_modules')),false);
+      assert.deepEqual([writes,reviews],[1,1]);
+      assert.equal((await orchestrator.confirmRecovery(sessionId,runId,request)).duplicate,true);
+      console.log('AF13',JSON.stringify({sha,phase:get().phase,writes,reviews,checks:get().preflight?.results}));
+    }
     if (scenario !== 'draft') return;
     const check=()=>orchestrator.checkDelivery(sessionId,runId,{revision:receipt.revision,candidate:sha});
     await assert.rejects(check,/草稿/);
@@ -327,3 +372,21 @@ for (const [scenario, reason] of [
     assert.deepEqual([writes,reviews],[1,1]);
   });
 }
+
+test('AF12: a named member without a writer adapter waits for a decision',async t=>{
+  const {orchestrator:service,repo,session:{id}}=fixture(t);
+  let calls=0;
+  Object.assign(service,{
+    getAgents:()=>['goose','codex','supervisor'].map(agent),
+    executeCliWorker:async()=>{ calls++;return 0; },
+  });
+  const plan=await service.proposeExecutionPlan({sessionId:id,planMarkdown:'指定成员',proposedTasks:[{...task('api'),agentId:'codex'}]});
+  await service.approvePlan(id,{planId:plan.planId,editedTasks:[{...task('api'),agentId:'goose'}]});
+  for(let i=0;i<100 && !repo.listThreadsBySession(id)[0]?.latestLine?.includes('未适配');i++)
+    await new Promise(r=>setTimeout(r,20));
+  assert.match(repo.listThreadsBySession(id)[0].latestLine!,/等待指定成员 goose.*未适配/);
+  const preview=(await service.recoveryPreviews(id))[0];
+  assert.equal(calls,0);
+  assert.ok(preview.actions.includes('reassign'),JSON.stringify(preview));
+  assert.deepEqual(preview.suggestion?.alternatives.map(a=>a.id),['codex']);
+});

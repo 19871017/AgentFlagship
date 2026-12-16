@@ -30,6 +30,7 @@ export type AgentTaskFlowNode = Node<AgentTaskNodeData, 'threadNode'>;
  */
 export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) => {
   const { thread, agentKind, selected } = data;
+  const impacted = useOfficeStore(s=>s.impactFocus?.threads.includes(thread.id));
   const selectThread = useOfficeStore((s) => s.selectThread);
   const interveneThread = useOfficeStore((s) => s.interveneThread);
   const agents = useOfficeStore((s) => s.agents);
@@ -90,10 +91,11 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
   return (
     <div
       data-testid={`agent-task-node-${thread.id}`}
-      title={hoverTitle}
+      data-impacted={impacted || undefined}
+      title={impacted ? '受影响 · '+hoverTitle : hoverTitle}
       className="group relative w-[206px] min-h-[96px] rounded-[12px] bg-ao-surface/95 backdrop-blur-sm border transition-all duration-150 hover:-translate-y-[2px] cursor-pointer select-none px-3 py-2.5 flex flex-col justify-between gap-2.5"
       style={
-        selected
+        impacted ? {borderColor:'#f59e0b',boxShadow:'0 0 0 3px #f59e0b80'} : selected
           ? {
               borderColor: cliTheme.brandColor,
               boxShadow: `0 0 0 1px ${cliTheme.brandColor}, 0 8px 24px -10px ${cliTheme.brandColor}70`,
@@ -115,6 +117,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
               }
       }
     >
+      {impacted && <span className="absolute -top-3 left-2 bg-amber-300 text-black rounded-md px-1.5 text-[11px]">受影响 · {thread.title.slice(0,10)}</span>}
       <Handle type="target" position={Position.Top} />
 
       {/* 悬停右上角快捷操作坞 */}

@@ -8,11 +8,11 @@ const statusLabels = {
   reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
 };
 const actionLabels = {
-  resume: '继续剩余任务', publish: '合入候选提交', end: '保留现场并结束',
+  prepare:'准备依赖并仅重验', resume: '继续剩余任务', publish: '合入候选提交', end: '保留现场并结束',
   reassign: '改派成员', dismiss: '不采纳建议',
 };
 const confirmations = {
-  resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
+  prepare:'确认离线准备并重验', resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
 };
 const button = 'min-h-7 px-2.5 rounded-md border border-ao-hairline bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'min-h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover disabled:opacity-50 disabled:cursor-not-allowed';
@@ -58,6 +58,7 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       <strong className="text-ao-primary">{actionLabels[action]} · {preview.goal}</strong>
       <div>工作区 <code>{preview.workspace}</code></div>
       {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code>{preview.expectedSha}</code></div>}
+      {action === 'prepare' && <p>在临时副本运行 npm ci --offline --ignore-scripts，再执行已授权的项目脚本并请求主控复核（可能计费）。副本不是沙箱。不会召回工作成员或自动合入。</p>}
       {action === 'resume' && (
         <>
           <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '保留旧工作树，按原授权继续。另开尝试会消耗剩余次数。'}合入需要单独确认。</p>

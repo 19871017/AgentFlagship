@@ -33,19 +33,37 @@ def verify(browser, case):
                     card=page.locator('[data-reason="'+case+'"]').first
                     card.wait_for()
                     expect(card).to_contain_text('已回传')
-                    summary=card.locator('summary')
+                    summary=card.locator('summary').filter(has_text='提交与检查')
                     summary.focus()
                     page.keyboard.press('Enter')
-                    expect(card.locator('details')).to_have_attribute('open','')
+                    expect(summary.locator('..')).to_have_attribute('open','')
                     expect(card).to_contain_text('基线')
                     for btn in card.get_by_role('button').all():
                         assert btn.evaluate('(el)=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=window.innerWidth')
                     with page.expect_download() as dl:
                         card.get_by_text('导出接班单').click()
                     text=dl.value.path().read_text()
-                    assert all(s not in text for s in ['DO_NOT_EXPORT','最后一个名额',temp])
+                    assert all(s not in text for s in ['DO_NOT_EXPORT','最后一个名额','src/booking.ts','并发预约仅一次成功',temp])
                     assert json.loads(text)['reason']==case
                     if case=='INCOMPLETE_DIFF':
+                        card.get_by_text('差异范围',exact=False).first.click()
+                        expect(card).to_contain_text('旁路摘要 0/3')
+                        card.get_by_text('定位影响',exact=False).first.click()
+                        page.get_by_test_id('view-tab-2d').click()
+                        expect(page.locator('[data-testid^="agent-task-node-"][data-impacted]')).to_have_count(2)
+                        page.wait_for_timeout(650)
+                        page.screenshot(path=str(out/f'impact-2d-{width}.png'))
+                        page.get_by_test_id('view-tab-3d').click()
+                        tags=page.locator('button[data-impacted]')
+                        expect(tags).to_have_count(2)
+                        expect(tags.first).to_be_visible(timeout=12000)
+                        page.wait_for_timeout(900)
+                        boxes=[tag.bounding_box() for tag in tags.all()]
+                        assert abs(boxes[0]['y']-boxes[1]['y'])>=24 or abs(boxes[0]['x']-boxes[1]['x'])>=180
+                        page.screenshot(path=str(out/f'impact-3d-{width}.png'))
+                        page.get_by_test_id('view-tab-2d').click()
+                        card.get_by_text('取消高亮',exact=False).first.click()
+                        expect(page.locator('[data-impacted]')).to_have_count(0)
                         draft=page.get_by_placeholder('输入研发指令').first
                         draft.fill('保留草稿')
                         card.get_by_text('带回原指令 · 不发送').click()

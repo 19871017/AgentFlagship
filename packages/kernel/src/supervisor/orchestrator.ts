@@ -1,7 +1,7 @@
 import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
 import type { ManagedRunSnapshot } from '../db/repository.js';
 import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
-import { affectedTasks, explainAdjustment } from './run-adjustment.js';
+import { affectedTasks, explainAdjustment, roleMatches } from './run-adjustment.js';
 import { hasReview } from './delivery.js';
 import type { RunAttempt, RunEvidence } from './run-evidence.js';
 import { tmpdir } from 'node:os';
@@ -78,7 +78,9 @@ import type { CliScanner } from '../scanner/cli-scanner.js';
 import { estimateTokenCount, type ModelQuotaTracker } from '../scanner/model-quota-tracker.js';
 import type { UploadManager } from '../uploads/upload-manager.js';
 import { RunIntegration } from '../pty/run-integration.js';
-import { MAX_REVIEW_DIFF_BYTES, reviewRun, runTrustedChecks, type ReviewRunOptions } from './run-review.js';
+import { collectDiff } from './coverage.js';
+import { preflight, preparedChecks } from './preflight.js';
+import { reviewRun, runTrustedChecks, type ReviewRunOptions } from './run-review.js';
 import { ExecutionSlots, validateTaskGraph, waitForReadyTasks, type TaskRunState } from './task-graph.js';
 import { appendKernelLog } from '../utils/logger.js';
 
@@ -161,6 +163,7 @@ interface ManagedRun {
   finalizing: boolean;
   controller: AbortController;
   integration?: RunIntegration;
+  prepareLock?: string;
   allowAutoPublish: boolean;
   evidence: Partial<RunEvidence> & { attempts: RunAttempt[] };
 }
@@ -169,6 +172,7 @@ interface DispatchPlanOptions {
   recovery?: RecoveryInspection;
   attachments?: Attachment[];
   runId?: string;
+  prepareLock?: string;
   allowAutoPublish?: boolean;
   lockedAgentIds?: Record<string, string>;
   disablePrerequisites?: boolean;
@@ -2447,7 +2451,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       if ((run.workspaceKey ?? run.workspace) !== session.workspacePath || !this.recoveryVisible(run)) continue;
       const active = run.phase === 'RUNNING';
       const { preview } = await recovery.inspect(run, this.recoveryAgents(session.supervisorAgentId), active);
-      if (!preview.suggestion && (active || ['BLOCKED','NEEDS_REWORK'].includes(run.phase))) continue;
+      if (!preview.suggestion && !preview.actions.includes('prepare') && (active || ['BLOCKED','NEEDS_REWORK'].includes(run.phase))) continue;
       previews.push(preview);
     }
     return previews;
@@ -2479,7 +2483,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       }
     }
     if (action === 'publish' && !hasReview(run)) throw new Error('验收依据不完整，请重新核对');
-    if (action === 'resume' || action === 'publish') await integration?.assertReady();
+    if (action === 'prepare' || action === 'resume' || action === 'publish') await integration?.assertReady();
     const claimed = repo.atomicRun(() => {
       if (repo.claimRecovery(sessionId, runId, request) === 'duplicate') return false;
       if (this.shuttingDown || !this.recoveryVisible(run)) throw new Error('运行状态已变化');
@@ -2509,11 +2513,12 @@ export class Orchestrator implements SupervisorToolHandlers {
       live.locks.set(taskId!, agentId!);
       this.scheduleManagedRuns();
     }
-    if (action === 'resume') {
+    if (action === 'resume' || action === 'prepare') {
+      if (this.runBatches.get(runId)?.feedbackEmitted) this.runBatches.delete(runId);
       const {tasks, attachments} = assertApproved(repo, run);
       await this.dispatchProposedTasks(sessionId, tasks, run.goal, undefined, {
         runId, attachments, lockedAgentIds:run.lockedAgentIds, disablePrerequisites:run.disablePrerequisites,
-        recovery:checked, allowAutoPublish:false,
+        recovery:checked, allowAutoPublish:false, prepareLock:action === 'prepare' ? run.preflight!.lockHash : undefined,
       });
     }
     if (action === 'publish') {
@@ -2638,7 +2643,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       locks: new Map(Object.entries(options?.lockedAgentIds ?? {})), cancelled: false, finalizing: false,
       evidence: options?.recovery ? {attempts: snapshot?.attempts ?? [], resumed:true, settled:false,
         creatingCandidate:false, dismissed:snapshot?.dismissed, publishIntent:'', feedbackId:''} : {attempts:[]},
-      controller: new AbortController(), allowAutoPublish: options?.allowAutoPublish ?? true,
+      prepareLock:options?.prepareLock, controller: new AbortController(), allowAutoPublish: options?.allowAutoPublish ?? true,
     };
     const batch: RunBatchState = {
       runId, sessionId, userGoal: userGoal ?? sorted[0].title, threadIds: [], feedbackEmitted: false,
@@ -2753,7 +2758,12 @@ export class Orchestrator implements SupervisorToolHandlers {
       };
       // API 成员只能处理文本，不能读写隔离目录或运行验证命令。
       const needsWorkspace = task.role === 'verify' || task.role === 'implement' || task.role === 'docs' || !!task.writeScope?.length || !!task.targetFiles?.length;
-      const all = this.getAgents(run.supervisorId).filter(agent => agent.installed && (agent.kind === 'cli'
+      const supported = (id:string) => roleMatches(task,id);
+      if (locked && !supported(locked)) {
+        waitForMember('未适配所需的写入或检查角色，请确认改派或取消');
+        continue;
+      }
+      const all = this.getAgents(run.supervisorId).filter(agent => agent.installed && supported(agent.id) && (agent.kind === 'cli'
         ? !!agent.executablePath
         : !policy.workerCliOnly && !needsWorkspace && !!agent.providerId && providers.some(p => p.id === agent.providerId && !!p.apiKey)));
       const eligible = locked ? all.filter(a => a.id === locked) : all.filter(a => a.id !== run.supervisorId);
@@ -2917,6 +2927,14 @@ export class Orchestrator implements SupervisorToolHandlers {
         phase = requiresCode ? 'BLOCKED' : 'NO_CHANGES';
         result = requiresCode ? '本轮未生成可验收的 Git 变更。' : '本轮结果已回传，无代码变更。';
       } else {
+        const plan = run.evidence.preflight = await preflight(candidate.executionPath,candidate.originalHead,sha,run.controller.signal);
+        const describe = (id:string) => {
+          const files = run.tasks.find(t=>t.id===id)?.targetFiles?.slice(0,4) ?? [];
+          return files.length ? id+' ('+files.join(', ')+')' : id;
+        };
+        const constraints = run.tasks.flatMap(t => (t.dependsOn ?? []).map(id => describe(id)+' → '+describe(t.id)));
+        const {coverage,diff} = await collectDiff(candidate.executionPath,candidate.originalHead,sha,constraints,run.controller.signal);
+        run.evidence.coverage = coverage;
         const currentChecks = () => this.deps.repo.getModelRoutingPolicy().approvedVerificationChecksByWorkspace?.[run.workspaceKey] ?? [];
         const approved = run.policy.approvedVerificationChecksByWorkspace?.[run.workspaceKey] ?? [];
         const stillApproved = () => approved.every(name => currentChecks().includes(name));
@@ -2925,19 +2943,24 @@ export class Orchestrator implements SupervisorToolHandlers {
           run.evidence.blockReason = !approved.length || !stillApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
           result = !approved.length || !stillApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
         } else {
-          let diff: { text: string; truncated: boolean };
-          try {
-            const { stdout } = await runGitFile('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short', candidate.originalHead, sha, '--'], {
-              cwd: candidate.executionPath, maxBuffer: MAX_REVIEW_DIFF_BYTES, timeout: 15_000, signal: run.controller.signal,
-            });
-            diff = { text: stdout, truncated: /^(?:Binary files .* differ|Submodule |[+-]Subproject commit |[ +]version https:\/\/git-lfs.github.com\/spec\/v1)/m.test(stdout) };
-          } catch {
-            diff = { text: '', truncated: true };
-          }
-          const checks = diff.truncated ? [] : await runTrustedChecks({
+          const input = {
             cwd: candidate.executionPath, candidateSha: sha, trustedBaseSha: candidate.originalHead,
             checks: approved, approvedChecks: approved, timeoutMs: 180_000, signal: run.controller.signal,
-          });
+          };
+          const checks = diff.truncated ? [] : run.prepareLock
+            ? await preparedChecks(input,run.prepareLock).catch(() => {
+                plan.note = '离线准备未完成，请核对 npm 缓存、锁文件与候选后再确认';
+                return [];
+              })
+            : await runTrustedChecks(input);
+          if (run.prepareLock && !checks.length) run.evidence.blockReason = 'MISSING_DEPENDENCY';
+          plan.results = checks.map(c => ({name:c.name, exitCode:c.observedExitCode ?? c.exitCode, status:c.environmentMissing ? 'missing'
+            : c.exitCode === null ? 'unknown' : c.exitCode === 0 ? 'passed' : 'failed'}));
+          if (run.prepareLock) await candidate.assertReady();
+          if (!stillApproved()) {
+            run.evidence.blockReason = 'CHECK_PERMISSION';
+            throw new Error('验证授权已变更');
+          }
           if (diff.truncated) run.evidence.blockReason = 'INCOMPLETE_DIFF';
           if (checks.some(c => c.environmentMissing) && !checks.some(c => c.exitCode !== null && c.exitCode !== 0))
             run.evidence.blockReason = 'MISSING_DEPENDENCY';
@@ -2953,7 +2976,19 @@ export class Orchestrator implements SupervisorToolHandlers {
             passed: verdict.verdict === 'PASS', reasons: verdict.reasons.map(r => r.message.slice(0, 300)).slice(0, 12)};
           reviewedBySupervisor = verdict.verdict === 'PASS';
           reviewEvent(reviewedBySupervisor ? 'PASSED' : verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'FAILED', verdict.reasons[0]?.message.slice(0, 200));
-          if (verdict.verdict === 'NEEDS_REWORK' && !run.controller.signal.aborted && this.requeueReviewedTasks(batch, run, verdict.reasons)) return;
+          if (verdict.verdict === 'NEEDS_REWORK') {
+            run.evidence.impact = verdict.reasons.flatMap(reason => reason.criterionIds.flatMap(criterion => {
+              const direct = reason.taskIds.filter(id => criterion.slice(0, criterion.lastIndexOf(':')) === id);
+              if (!direct.length) return [];
+              const affected = [...affectedTasks(run.tasks,direct)];
+              const owner = run.tasks.find(t=>t.id===direct[0]);
+              const index = Number(criterion.slice(criterion.lastIndexOf(':')+1))-1;
+              const label = (owner?.acceptanceCriteria?.[index] || owner?.title)?.slice(0,160);
+              return [{sha, criterion, label, direct, downstream:affected.filter(id=>!direct.includes(id)),
+                threads:affected.map(id=>run.threads.get(id)!)}];
+            }));
+          }
+          if (!run.prepareLock && verdict.verdict === 'NEEDS_REWORK' && !run.controller.signal.aborted && this.requeueReviewedTasks(batch, run, verdict.reasons)) return;
           const verified = checks.map(c => `\`${c.name}\`：${c.exitCode === 0 ? '通过' : c.exitCode === null ? '未运行或中断' : `失败（${c.exitCode}）`}`).join('、');
           if (run.controller.signal.aborted) {
             phase = 'INTERRUPTED';
@@ -2987,13 +3022,14 @@ export class Orchestrator implements SupervisorToolHandlers {
       }
     } catch (err) {
       if (reviewStarted && !verdict) reviewEvent('FAILED', '复核中断');
-      result = '候选验收流程中断，未确认合入。';
+      result = run.evidence.blockReason === 'CHECK_PERMISSION' ? '验证授权已变更，未继续复核或合入。' : '候选验收流程中断，未确认合入。';
       appendKernelLog('ERROR', 'REVIEW', '批次收尾失败', err);
     }
     if (this.shuttingDown || !this.deps.repo.getSessionById(batch.sessionId)) return;
     // 先保存合入结果，最后才允许删除候选。恢复后的验收需另行确认合入。
     this.persistManagedRun(batch, phase, result);
-    if (candidate && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
+    const retainForChecks = phase === 'BLOCKED' && run.evidence.blockReason === 'MISSING_DEPENDENCY' && run.evidence.preflight?.eligible && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
+    if (candidate && !retainForChecks && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
       appendKernelLog('WARN', 'REVIEW', '候选工作树未清理', err);
       result += `\n\n候选工作树仍保留：\`${candidate.executionPath}\`。`;
     });
@@ -3027,7 +3063,7 @@ export class Orchestrator implements SupervisorToolHandlers {
 
   private requeueReviewedTasks(batch: RunBatchState, run: ManagedRun, reasons: readonly import('./run-review.js').RunReviewReason[]): boolean {
     const targeted = new Set(reasons.flatMap(reason => reason.taskIds));
-    if (!targeted.size) return false; // 无法归因的测试失败交由用户处理，不盲目重跑。
+    if (!targeted.size || reasons.some(r=>!r.taskIds.length || !r.criterionIds.length)) return false; // 无法归因的测试失败交由用户处理，不盲目重跑。
     const affected = affectedTasks(run.tasks, targeted);
     const threads = [...affected].map(id => ({ id, thread: this.deps.repo.getThreadById(run.threads.get(id) ?? '') }));
     if (threads.some(({ thread }) => !thread || thread.attempt >= thread.maxAttempts)) return false;

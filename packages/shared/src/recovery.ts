@@ -1,5 +1,5 @@
 /** 预览只携带核对摘要。客户端不能提交新的执行指令、路径或路由策略。 */
-export type RecoveryAction = 'resume' | 'publish' | 'end' | 'reassign' | 'dismiss';
+export type RecoveryAction = 'prepare' | 'resume' | 'publish' | 'end' | 'reassign' | 'dismiss';
 export interface RecoveryRequest {
   action: RecoveryAction;
   revision: number;

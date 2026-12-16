@@ -219,6 +219,7 @@ export interface CustomAgentConfig {
  * CLI 招聘商店条目定义与本地安装状态
  */
 export interface CliStoreItem {
+  scannedAt?: number;
   /** CLI 工具唯一标识 */
   id: string;
   /** 工具名称 */
@@ -322,4 +323,18 @@ export interface ProjectMemory {
   pinned?: boolean;
   /** 最后更新时间戳（毫秒） */
   updatedAt: number;
+}
+
+/** Adapter presence is not proof of authentication, quota or a successful task. */
+export function supportsWorkspaceRole(id: string) {
+  return ['claude','codex','opencode','aider','antigravity','grok','cursor','codebuddy','gemini','qwen','kimi','copilot'].includes(id);
+}
+
+export function cliRoles(item: Pick<CliStoreItem,'id'|'installed'|'scannedAt'|'version'>) {
+  const worker = supportsWorkspaceRole(item.id);
+  const supervisor = item.id === 'claude';
+  const reason = !item.scannedAt ? '尚未扫描' : !item.installed ? '未安装' : !worker ? '无专用执行适配'
+    : !item.version ? '版本未知' : '角色未独立实测';
+  const state = (supported:boolean) => !supported ? '未适配' : !item.scannedAt ? '未知' : !item.installed ? '不可用' : '已适配';
+  return {plan:state(supervisor),write:state(worker),check:state(worker),review:state(supervisor),reason};
 }

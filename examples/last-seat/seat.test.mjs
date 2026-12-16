@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createDemo } from './server.mjs';
+test('最后一席：并发、幂等、售罄、重置与失败重试',async t=>{
+  const server=createDemo();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const origin='http://127.0.0.1:'+server.address().port;
+  const call=(key,route='/book')=>fetch(origin+route,{method:'POST',headers:{'X-Demo':'seat','Idempotency-Key':key}});
+  const batch=await Promise.all(Array.from({length:32},(_,i)=>call('user-'+i)));
+  const winner=batch.findIndex(r=>r.status===201);
+  assert.notEqual(winner,-1);
+  assert.equal(batch.filter(r=>r.status===409).length,31);
+  assert.deepEqual(await (await call('user-'+winner)).json(),{state:'replayed',remaining:0});
+  assert.equal((await call('new')).status,409);
+  assert.equal((await (await call('admin','/reset')).json()).remaining,1);
+  assert.equal((await call('retry','/outage')).status,503);
+  assert.equal((await call('retry')).status,201);
+});

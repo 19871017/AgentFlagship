@@ -875,7 +875,7 @@ export class KernelRepository {
     }
     const { action, revision, expectedSha, idempotencyKey, taskId, agentId } = request;
     if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw new Error('确认操作缺少幂等键');
-    if (!['resume', 'publish', 'end', 'reassign', 'dismiss'].includes(action)) throw new Error('未知恢复操作');
+    if (!['prepare', 'resume', 'publish', 'end', 'reassign', 'dismiss'].includes(action)) throw new Error('未知恢复操作');
     // 明确列出协议字段，避免顺序不同误判重复请求，或记录客户端额外传入的文本。
     const key = `recovery_claim:${JSON.stringify([runId, idempotencyKey])}`;
     const payload = JSON.stringify({ sessionId, action, revision, expectedSha, taskId, agentId });

@@ -233,6 +233,7 @@ const Office3DInner: React.FC = () => {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const agents = useOfficeStore((s) => s.agents);
   const threads = useOfficeStore((s) => s.threads);
+  const impact = useOfficeStore(s=>s.impactFocus);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   const workspacePath = useOfficeStore((s) => s.workspacePath);
@@ -382,10 +383,13 @@ const Office3DInner: React.FC = () => {
   const visibleKeysRef = useRef<Set<string>>(new Set());
   const lastAnchorStateRef = useRef<Map<string, string>>(new Map());
 
-  // 60fps 帧回调：复用 Set 并做坐标脏检查，避免每帧分配对象与无效 DOM style 写入
+  // 复用 Set 并做坐标脏检查，避免无效 DOM style 写入
   const handleFrame = useCallback((anchors: MagpieAnchor[]) => {
     const visibleKeys = visibleKeysRef.current;
     const lastState = lastAnchorStateRef.current;
+    // 仅高亮时为重叠工位错开名牌，避免挡住同一验收项的其他入口。
+    const placed: {x:number; y:number}[] = [];
+    const highlight = !!labelRefs.current.size && anchors.some(a=>labelRefs.current.get(a.key)?.dataset.impacted);
     visibleKeys.clear();
     for (const anchor of anchors) {
       visibleKeys.add(anchor.key);
@@ -398,7 +402,17 @@ const Office3DInner: React.FC = () => {
         }
       } else {
         const rx = Math.round(anchor.x * 2) / 2;
-        const ry = Math.round(anchor.y * 2) / 2;
+        let ry = Math.round(anchor.y * 2) / 2;
+        if (highlight) {
+          const start = ry;
+          let offset = 0;
+          while (placed.some(p=>Math.abs(p.x-rx)<210 && Math.abs(p.y-ry)<28)) {
+            offset++;
+            const shift = Math.ceil(offset/2)*30;
+            ry = start + (offset%2 && start-shift > 65 ? -shift : shift);
+          }
+          placed.push({x:rx,y:ry});
+        }
         const nextKey = `${rx},${ry}`;
         if (lastState.get(anchor.key) !== nextKey) {
           if (lastState.get(anchor.key) === 'hidden' || !lastState.has(anchor.key)) {
@@ -679,9 +693,11 @@ const Office3DInner: React.FC = () => {
       {/* 60fps 投影小人名牌层 */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden z-[5]">
         {workerTags.map((tag) => {
+          const impacted = tag.threadId && impact?.threads.includes(tag.threadId);
           const isSelected = Boolean(tag.threadId && tag.threadId === selectedThreadId);
           return (
             <button
+              data-impacted={impacted || undefined}
               key={tag.key}
               ref={(node) => {
                 if (node) labelRefs.current.set(tag.key, node);
@@ -692,11 +708,12 @@ const Office3DInner: React.FC = () => {
               style={{ display: 'none', left: 0, top: 0 }}
               title={tag.subLabel ? `${tag.label} · ${tag.subLabel}` : tag.label}
               className={`pointer-events-auto absolute items-center gap-1.5 px-2 py-0.5 rounded-full backdrop-blur-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shadow-md ${
-                isSelected
+                impacted ? 'bg-ao-surface ring-2 ring-amber-500 text-ao-primary' : isSelected
                   ? 'bg-ao-surface border-ao-primary text-ao-primary ring-1 ring-ao-strong'
                   : 'bg-ao-glass border-ao-hairline hover:border-ao-strong text-ao-primary'
               }`}
             >
+              {impacted && <strong className="text-amber-600">受影响</strong>}
               {tag.isSupervisor && <Crown className="w-3 h-3 text-amber-500 shrink-0" />}
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"

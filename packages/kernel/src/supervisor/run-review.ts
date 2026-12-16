@@ -21,6 +21,7 @@ export interface VerifiedCheck {
   output?: string;
   outputTruncated?: boolean;
   environmentMissing?: boolean;
+  observedExitCode?: number;
 }
 
 export interface RunReviewInput {
@@ -368,17 +369,22 @@ export async function runTrustedChecks(input: RunTrustedChecksInput): Promise<Ve
       const stable = result.exitCode !== null && await matchesCandidate();
       // 仅在可信清单中声明、隔离目录确实缺失、且诊断能定位这个包时才归类为环境不足。
       // 不接受一般错误文案作为依据，也不能把断言失败当作通过。
+      const script = packageScript(baseManifest.output,name)!;
+      const bin = script.match(/^([a-zA-Z0-9_-]+)(?:\s|$)/)?.[1];
+      const absentBin = result.exitCode === 127 && bin &&
+        (result.output.includes(bin+': command not found') || result.output.includes(bin+': not found'));
       const missing = result.output.match(/Cannot find (?:module|package) ['"]((?:@[\w.-]+\/)?[\w-][\w.-]*)['"]/);
       let environmentMissing = false;
-      if (stable && result.exitCode !== 0 && missing && !result.output.includes('ERR_ASSERTION') &&
-          /\b(?:ERR_)?MODULE_NOT_FOUND\b/.test(result.output)) {
+      const absentPackage = missing && /\b(?:ERR_)?MODULE_NOT_FOUND\b/.test(result.output)
+        ? missing[1] : absentBin ? bin : undefined;
+      if (stable && result.exitCode !== 0 && absentPackage && !result.outputTruncated && !result.output.includes('ERR_ASSERTION')) {
         const pkg = JSON.parse(baseManifest.output);
-        if ([pkg.dependencies,pkg.devDependencies].some(d => d && Object.hasOwn(d,missing[1]))) {
-          try { await lstat(join(cwd, 'node_modules', missing[1])); }
+        if ([pkg.dependencies,pkg.devDependencies].some(d => d && Object.hasOwn(d,absentPackage))) {
+          try { await lstat(join(cwd, 'node_modules', absentPackage)); }
           catch (e) { environmentMissing = (e as NodeJS.ErrnoException).code === 'ENOENT'; }
         }
       }
-      results.push({ name, sha: candidateSha, ...result, ...(environmentMissing ? {environmentMissing:true} : {}),
+      results.push({ name, sha: candidateSha, ...result, ...(environmentMissing ? {environmentMissing:true,observedExitCode:result.exitCode!} : {}),
         exitCode: stable && !environmentMissing ? result.exitCode : null });
     }
   } catch {

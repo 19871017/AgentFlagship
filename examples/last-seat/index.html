@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>最后一席 · AgentFlagship</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f2eb;color:#112f2c;font:16px/1.6 system-ui;display:grid;min-height:100vh;place-items:center}
+main{width:min(92vw,670px)}header,section,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{font-size:13px;font-weight:650;letter-spacing:.04em;margin-bottom:16px}
+article{background:white;border-radius:18px;box-shadow:0 12px 42px #2f3f3212;overflow:hidden}
+section{padding:28px 34px;background:#123e37;color:#fff}h1{font-size:40px;margin:4px 0;letter-spacing:.06em}
+strong{color:#d2fa84;font-size:64px;font-weight:550;line-height:1.2}small{color:#b6d7ca;display:block}
+aside{padding:22px 34px}p{margin:0 0 22px;font-size:18px;font-weight:560}button{background:#e8eeea;border:0;color:inherit;border-radius:10px;padding:12px 15px;font:inherit;cursor:pointer}
+#book{background:#caf47c;font-weight:650}button:disabled{opacity:.5;cursor:default}
+div{display:flex;gap:8px;flex-wrap:wrap}footer{margin-top:18px;font-size:13px;color:#486660}footer button{padding:5px 12px;border:1px solid #bbc8c0;background:none}
+</style>
+<main><header><span>AgentFlagship　/　验收实验室</span><span>01　并发与恢复</span></header>
+<article><section><div style="display:block"><small>报名开放　·　周六 14:00</small><h1>最后一席</h1>独立开发者圆桌</div>
+<div style="display:block"><strong id="count">—</strong><small>剩余名额</small></div></section>
+<aside><p role="status">正在读取库存…</p>
+<div><button id="book">预约席位</button><button id="race">两人同时预约</button><button id="fail">模拟请求失败</button></div></aside></article>
+<footer>本机合成样例 · 库存仅存于当前进程<button id="reset">重新初始化</button></footer></main>
+<script type="module">
+const $=s=>document.querySelector(s);
+let key=crypto.randomUUID();
+async function request(path,id=key){
+  const res=await fetch('/'+path,path==='stock'?{}:{method:'POST',headers:{'X-Demo':'seat','Idempotency-Key':id}});
+  return res.json();
+}
+async function run(mode){
+  document.querySelectorAll('button').forEach(b=>b.disabled=true);
+  const status=$('[role=status]');
+  try {
+    if(mode==='reset') key=crypto.randomUUID();
+    const result=mode==='race'?await Promise.all([request('book'),request('book',crypto.randomUUID())]):[await request(mode)];
+    const {state,remaining}=result[0];
+    $('#count').textContent=remaining;
+    const labels={reserved:'预约成功',replayed:'重复请求，沿用原预约',retry:'请求失败，名额未扣减，可重试','sold-out':'名额已满',ready:'已重置，可以重新预约',stock:remaining?'仅剩一个名额，试试同时预约。':'名额已满'};
+    status.textContent=result.map(r=>labels[r.state]||'请求无效').join('　/　');
+    $('#book').textContent=state==='retry'?'重试预约':remaining?'预约席位':'再次提交同一请求';
+  }catch{
+    status.textContent='连接中断，结果未知。请用同一请求重试。';
+    $('#book').textContent='重试预约';
+  }finally{
+    document.querySelectorAll('button').forEach(b=>b.disabled=false);
+  }
+}
+for(const [selector,mode] of Object.entries({book:'book',race:'race',reset:'reset',fail:'outage'})) $('#'+selector).onclick=()=>run(mode);
+run('stock');
+</script></html>
