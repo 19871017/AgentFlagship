@@ -1,7 +1,7 @@
 import { kernelFetch } from './session';
 import type {
   AgentInfo,
-  ComposerDraft, Workbench, WorkbenchAction,
+  ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
   ApiErrorResponse,
   DeliveryReceipt,
   ProjectInsights,
@@ -132,6 +132,13 @@ function unwrapSessionDetail(payload: unknown): SessionDetail | null {
  * 严格对齐后端端点契约
  */
 export const apiClient = {
+  teamCatalog(sessionId:string,planId:string) {
+    return requestJson<TeamCatalog>('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/teams');
+  },
+  teamPreview(sessionId:string,planId:string,value:unknown) {
+    return requestJson<TeamPreview>('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/teams',
+      {method:'POST',body:JSON.stringify(value)});
+  },
   workbench(action?: WorkbenchAction) {
     return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
   },

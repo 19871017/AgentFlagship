@@ -617,7 +617,7 @@ export function persistPlanMessage(this: Port, input: {
         disablePrerequisites: plan.disablePrerequisites, tasks: plan.proposedTasks,
         // Capture planner attempts atomically with approval, not on a later dispatch or continuation.
         calls:plan.planningInfo?.stage===1 ? (plan.planningInfo.attempts ?? []).flatMap(a=>a.usage?[a.usage]:[]) : [],
-        dispatchDecisions:plan.dispatchDecisions,
+        team:plan.team, dispatchDecisions:plan.dispatchDecisions,
         lockedAgentIds: input.lockedAgentIds, policy: this.getModelRoutingPolicy(),
       });
     }

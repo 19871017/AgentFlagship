@@ -207,6 +207,7 @@ export interface ManagedRunSnapshot extends Partial<RunEvidence> {
   runId?: string; sessionId: string; workspace: string; phase: string; threadIds: string[]; goal: string;
   planId?: string; revisionCount?: number; originMessageId?: string; attachmentIds?: string[];
   tasks?: PlanPayload['proposedTasks']; policy?: ModelRoutingPolicy; disablePrerequisites?: boolean;
+  team?: PlanPayload['team'];
   dispatchDecisions?: PlanPayload['dispatchDecisions'];
   lockedAgentIds?: Record<string, string>;
   candidateBranch?: string; candidatePath?: string; candidateSha?: string; originalSha?: string; summary?: string;

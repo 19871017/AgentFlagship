@@ -459,6 +459,25 @@ export class Orchestrator implements SupervisorToolHandlers {
     return approval.getPlanCard.call(this.ports, sessionId, req);
   }
 
+  teamContext(sessionId: string, planId: string) {
+    const dispatch = this.dispatchPreview(sessionId,planId);
+    const {repo} = this.deps;
+    const session = repo.getSessionById(sessionId)!;
+    const {planPayload:plan,senderId} = this.getPlanCard(sessionId,{planId});
+    if (senderId !== session.supervisorAgentId) throw new Error('方案主控已变化，请重新规划');
+    const policy=repo.getModelRoutingPolicy();
+    const reviewer=session.supervisorAgentId;
+    const owner=this.getAgents(reviewer).find(a=>a.id===reviewer);
+    const configured=owner?.kind==='api' ? repo.getCustomAgentById(reviewer) : undefined;
+    const providerId=configured?.providerId ?? owner?.providerId;
+    const provider=providerId && owner?.kind==='api' ? repo.getProviderRawById(providerId) : undefined;
+    const reviewReady=owner?.kind==='api' ? !!(provider?.apiKey && (configured?.modelId ?? owner.modelId ?? provider.selectedModel)) :
+      !!(reviewer==='claude' && owner?.installed && owner.executablePath && policy.cliReviewByWorkspace?.[session.workspacePath]);
+    return {dispatch,reviewer,reviewReady,concurrency:policy.workerConcurrency??3,
+      checks:policy.approvedVerificationChecksByWorkspace?.[session.workspacePath]??[],
+      tasks:validateTaskGraph(plan.proposedTasks,{strict:plan.graphVersion===1})};
+  }
+
   dispatchPreview(sessionId: string, planId: string) {
     const {repo} = this.deps;
     const session = repo.getSessionById(sessionId);
@@ -928,6 +947,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       currentThreadPrerequisitesDisabled: (...args: Parameters<Orchestrator['currentThreadPrerequisitesDisabled']>) => owner.currentThreadPrerequisitesDisabled(...args),
       get deps() { return owner.deps; },
       get directMentionThreadIds() { return owner.directMentionThreadIds; },
+      teamContext: (...args: Parameters<Orchestrator['teamContext']>) => owner.teamContext(...args),
       dispatchPreview: (...args: Parameters<Orchestrator['dispatchPreview']>) => owner.dispatchPreview(...args),
       dispatchProposedTasks: (...args: Parameters<Orchestrator['dispatchProposedTasks']>) => owner.dispatchProposedTasks(...args),
       emit: (...args: Parameters<Orchestrator['emit']>) => owner.emit(...args),

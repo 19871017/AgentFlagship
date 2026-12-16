@@ -1,3 +1,4 @@
+import { TeamTemplates } from './TeamTemplates';
 import React, { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -5,7 +6,7 @@ import { Check, ChevronDown, Loader2, Pencil, Puzzle, ShieldCheck, Terminal, X }
 import { SUPERVISOR_STREAM_THREAD_ID, type ChatMessage, type PlanPayload } from '@agent-office/shared';
 import { RouteStageBadge, ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { DispatchAdvice } from './DispatchAdvice';
-import type { DispatchSelection } from '@agent-office/shared';
+import type { DispatchSelection, TeamPreview } from '@agent-office/shared';
 import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { formatTimeHms } from '../utils/format';
@@ -78,7 +79,10 @@ export const PlanApprovalCard: React.FC<{
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
   const [selection,setSelection]=useState<DispatchSelection>();
-  const choices=selection?.choices ?? [];
+  const [team,setTeam]=useState<TeamPreview>();
+  const [checkingTeam,setCheckingTeam]=useState(false);
+  const [editingTeam,setEditingTeam]=useState(false);
+  const choices=team?.assignments ?? selection?.choices ?? [];
   const locks=Object.fromEntries(choices.flatMap(choice=>{
     const id=choice.member;
     return id ? [[choice.taskId,id]] : [];
@@ -150,14 +154,14 @@ export const PlanApprovalCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
-    if(overBudget) return;
+    if(overBudget || checkingTeam || editingTeam) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
         await revisePlan(plan.planId, '请保留原目标和附件，重新生成可执行方案。', message.id);
         return;
       }
-      await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection);
+      await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection, team && {stamp:team.stamp,template:team.template});
     } finally {
       setSubmitting(false);
     }
@@ -300,10 +304,13 @@ export const PlanApprovalCard: React.FC<{
       {plan.proposedTasks.length > 0 && (
         <div className="px-3.5 py-3">
           {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget} locks={locks}/>}
-          {isPending && plan.proposedTasks.length>0 && <DispatchAdvice sessionId={message.sessionId} plan={plan}
+          {isPending && plan.proposedTasks.length>0 && <TeamTemplates sessionId={message.sessionId} planId={plan.planId}
+            selected={team} onChange={next=>{setTeam(next); if(next)setSelection(undefined);}} onBusy={setCheckingTeam} onEditing={setEditingTeam} disabled={submitting}/>}
+          {plan.team && <p className="text-xs text-ao-secondary">已使用 {plan.team.template.name} · {plan.team.reviewer} 独立复核 · {plan.team.required.join(' / ')}</p>}
+          {isPending && !team && plan.proposedTasks.length>0 && <DispatchAdvice sessionId={message.sessionId} plan={plan}
             selection={selection} onChange={setSelection} disabled={submitting}/>}
           {isPending && selection && <div role="status" className="mt-2 text-xs font-medium text-teal-700 dark:text-teal-300">
-            待确认：{choices.map(c=>c.taskId+' → '+(c.action==='decline'?'不采纳，默认调度':'锁定 '+c.member)).join('；')}
+            待确认：{selection.choices.map(c=>c.taskId+' → '+(c.action==='decline'?'不采纳，默认调度':'锁定 '+c.member)).join('；')}
             <button type="button" className="ml-2 underline" disabled={submitting} onClick={()=>setSelection(undefined)}>清空选择</button>
           </div>}
           {!isPending && plan.dispatchDecisions?.map(d=><p key={d.taskId} className="text-xs text-ao-secondary">
@@ -413,11 +420,12 @@ export const PlanApprovalCard: React.FC<{
             </form>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
-              {selection && <p className="w-full text-xs text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
+              {(selection || team) && <p className="w-full text-xs text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
+              {editingTeam && <p role="status" className="w-full text-xs text-amber-700 dark:text-amber-300">请先校验并套用，或清除团队模板后按默认方案派发。</p>}
               {overBudget && <p role="status" className="w-full text-xs text-amber-700 dark:text-amber-300">试算上限不足。请修改方案，或调整、清空上限后再确认。</p>}
               <button
                 type="button"
-                disabled={submitting || overBudget}
+                disabled={submitting || overBudget || checkingTeam || editingTeam}
                 onClick={() => void handlePlanAction()}
                 className="h-7 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[12px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
               >

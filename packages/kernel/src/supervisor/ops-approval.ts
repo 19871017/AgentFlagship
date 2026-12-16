@@ -1,3 +1,4 @@
+import { confirmTeam } from './team.js';
 import { resolveDispatch } from './dispatch-advice.js';
 import { randomUUID } from 'node:crypto';
 import {
@@ -23,6 +24,7 @@ type Port = Pick<OrchestrationPorts,
   'buildSessionMemoryBlock' |
   'closeCancelledPlanner' |
   'deps' |
+  'teamContext' |
   'dispatchPreview' |
   'dispatchProposedTasks' |
   'emit' |
@@ -99,9 +101,14 @@ export async function approvePlan(this: Port, sessionId: string, req: PlanApprov
   const originalTasks = validateTaskGraph(msg.planPayload.proposedTasks, schema);
   if (req.dispatchSelection !== undefined && (req.editedTasks !== undefined || req.messageId !== msg.id ||
       req.revisionCount !== msg.planPayload.revisionCount)) throw new Error('请对当前方案单独确认派工选择。');
+  if (req.teamChoice !== undefined && (req.dispatchSelection !== undefined || req.editedTasks !== undefined ||
+      req.messageId !== msg.id || req.revisionCount !== msg.planPayload.revisionCount))
+    throw new Error('请对当前方案单独确认团队模板，不可混用改派或编辑任务。');
+  const team = req.teamChoice === undefined ? undefined : confirmTeam(this.teamContext(sessionId,req.planId),req.teamChoice);
   const decisions = req.dispatchSelection === undefined ? undefined :
     resolveDispatch(this.dispatchPreview(sessionId,req.planId),req.dispatchSelection);
   const selected = new Map(decisions?.filter(d=>d.member).map(d=>[d.taskId,d.member!]));
+  for (const row of team?.assignments ?? []) selected.set(row.taskId,row.member);
   const finalTasks = req.editedTasks ? validateTaskGraph(req.editedTasks, schema) : originalTasks.map(task => {
     const member = selected.get(task.id);
     return member ? {...task,agentId:member,agentName:member} : task;
@@ -120,7 +127,7 @@ export async function approvePlan(this: Port, sessionId: string, req: PlanApprov
     sessionId, supervisorId: msg.senderId, supervisorName: msg.senderName ?? msg.senderId,
     approvalMessageId: msg.id, lockedAgentIds,
     plan: { ...msg.planPayload, runId, originalGoal, attachmentIds: attachments.map(a => a.id),
-      status: 'APPROVED', dispatchDecisions:decisions, proposedTasks: finalTasks },
+      status: 'APPROVED', team, dispatchDecisions:decisions, proposedTasks: finalTasks },
   });
   if (!updatedMsg) return;
   this.emit({ type: 'MESSAGE_UPDATED', message: updatedMsg });

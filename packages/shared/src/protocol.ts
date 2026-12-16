@@ -82,6 +82,7 @@ export interface ProposedTask {
  * 两阶段方案审批卡片载荷
  */
 export interface PlanPayload {
+  team?: import('./team.js').TeamPreview;
   dispatchDecisions?: import('./dispatch.js').DispatchDecision[];
   /** 获批后与执行快照绑定的运行 ID */
   runId?: string;
@@ -533,6 +534,7 @@ export interface SendMessageRequest {
  * 确认方案并派发执行请求参数
  */
 export interface PlanApproveRequest {
+  teamChoice?: import('./team.js').TeamChoice;
   dispatchSelection?: import('./dispatch.js').DispatchSelection;
   /** 可选的乐观并发校验，旧客户端按独立方案 ID 确认 */
   revisionCount?: number;

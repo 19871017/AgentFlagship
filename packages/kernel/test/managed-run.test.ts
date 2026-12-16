@@ -1,3 +1,4 @@
+import { previewTeam, teamCatalog } from '../src/supervisor/team.js';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -192,7 +193,7 @@ test('合成仓库中 Codex 返回文本，Claude 复核候选后合入', {skip:
   const planner = f.orchestrator['tryRunCliPlanner'].bind(f.orchestrator);
   f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']},cliReviewByWorkspace:{[f.root]:true}});
   Object.assign(f.orchestrator, {
-    getAgents: () => [agent('worker1'),cli],
+    getAgents: () => [{...agent('codex'),executablePath:process.env.AGENT_TEST_CODEX_PATH!},cli],
     tryRunCliPlanner: async (...args: Parameters<typeof planner>) => {
       process.env.HOME = home;
       try { return await planner(...args); } finally { process.env.HOME = tempHome; }
@@ -205,9 +206,17 @@ test('合成仓库中 Codex 返回文本，Claude 复核候选后合入', {skip:
     },
   });
   const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'写入 api.txt',proposedTasks:[{...task('api'),executionSpec:'在 api.txt 写入 HELLO_API',acceptanceCriteria:['api.txt 包含 HELLO_API']}]});
-  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
+  const card=f.repo.findMessageByPlanId(f.session.id,plan.planId)!;
+  const ctx=f.orchestrator.teamContext(f.session.id,plan.planId);
+  const {stamp,template}=previewTeam(ctx,teamCatalog(ctx).builtins[0].template);
+  assert.equal(template.members[0].id,'codex');
+  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId,messageId:card.id,revisionCount:0,teamChoice:{stamp,template}});
   assert.match((await f.report()).content,/主控验收通过，已合入/);
   assert.equal(git(f.root,'show','HEAD:api.txt'),'HELLO_API');
+  const run=f.repo.getManagedRun('run_'+plan.planId)!;
+  assert.equal(run.team?.template.mode,'solo');
+  assert.equal(run.team?.reviewer,'claude');
+  assert.equal(run.attempts?.[0].agentId,'codex');
 });
 
 function afterRestart(f: ReturnType<typeof fixture>) {

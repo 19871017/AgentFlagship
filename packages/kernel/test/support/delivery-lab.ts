@@ -90,7 +90,7 @@ export function lab(t: TestContext, checks: ('test' | 'typecheck' | 'build')[] =
   const snapshot = () => repo.getManagedRun(runId)!;
   const messages = () => repo.listMessagesBySession(session);
   return {
-    root, dir, session, git, adapters, calls, reviews, snapshot, get database(){return db;}, get repo(){return repo;},
+    root, dir, session, git, adapters, calls, reviews, snapshot, get service(){return service;}, get database(){return db;}, get repo(){return repo;},
     async begin(proposedTasks: ProposedTask[], waiting = false) {
       tasks = proposedTasks;
       git('add','.'); git('commit','-qm','baseline');

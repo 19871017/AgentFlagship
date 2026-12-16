@@ -1,3 +1,4 @@
+import { teamCatalog, previewTeam } from './supervisor/team.js';
 import fs from 'node:fs';
 import { projectInsights } from './supervisor/project-insights.js';
 import { projectDelivery } from './supervisor/delivery.js';
@@ -715,6 +716,20 @@ export async function startKernelServer(options?: {
     } catch (error) {
       return errorJson(c, 409, error instanceof Error ? error.message : '请重新核对现场', 'RECOVERY_CONFLICT');
     }
+  });
+
+  app.get('/api/sessions/:id/plan/:planId/teams', c => {
+    c.header('Cache-Control','no-store');
+    try { return c.json(teamCatalog(orchestrator.teamContext(c.req.param('id'),c.req.param('planId')))); }
+    catch (err) { return errorJson(c,409,err instanceof Error ? err.message : '当前方案不可用'); }
+  });
+  app.post('/api/sessions/:id/plan/:planId/teams', async c => {
+    const raw=await c.req.text();
+    if (Buffer.byteLength(raw)>16384) return errorJson(c,400,'模板不能超过 16 KiB');
+    try {
+      const value:unknown=JSON.parse(raw);
+      return c.json(previewTeam(orchestrator.teamContext(c.req.param('id'),c.req.param('planId')),value));
+    } catch (err) { return errorJson(c,400,err instanceof Error ? err.message : '模板无效'); }
   });
 
   app.get('/api/sessions/:id/plan/:planId/dispatch-preview', c => {

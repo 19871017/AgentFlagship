@@ -22,7 +22,7 @@ import {
   type ModelRoutingPolicy,
   type ProjectMemory,
   type ProposedTask,
-  type DispatchSelection,
+  type DispatchSelection, type TeamChoice,
   type ProviderConfig,
   type RoutingPoolSummary,
   type RoutingSimulationReport,
@@ -423,7 +423,7 @@ export interface OfficeStoreState extends RecoverySlice {
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
   uploadAttachment: (file: File) => Promise<Attachment>;
-  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number, dispatchSelection?: DispatchSelection) => Promise<void>;
+  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number, dispatchSelection?: DispatchSelection, teamChoice?:TeamChoice) => Promise<void>;
   revisePlan: (planId: string, feedback: string, messageId?: string) => Promise<void>;
   cancelPlan: (planId: string, messageId?: string, reason?: string) => Promise<void>;
   stopAll: () => Promise<void>;
@@ -1347,12 +1347,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     return res.attachment;
   },
 
-  approvePlan: async (planId, messageId, editedTasks, revisionCount, dispatchSelection) => {
+  approvePlan: async (planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice) => {
     const active = get().activeSession;
     if (!active) return;
     set({ manualThreadLock: false, selectedRunId: 'latest' });
     try {
-      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount, dispatchSelection });
+      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount, dispatchSelection, teamChoice });
     } catch (err) {
       set({ errorBanner: err instanceof Error ? err.message : '确认方案失败' });
     }
