@@ -38,7 +38,9 @@ import {
   type WsClientEvent,
   type WsServerEvent,
 } from '@agent-office/shared';
-import { getAgentHubRootDir, initDatabase } from './db/database.js';
+import { ProjectWorkbench, actionSchema } from './db/workbench.js';
+import { snapshotBeforeWorkbench } from './db/workbench-backup.js';
+import { getAgentHubRootDir, getHistoryDbPath, initDatabase } from './db/database.js';
 import { KernelRepository } from './db/repository.js';
 import { AgentOfficeMcpServer } from './mcp/mcp-server.js';
 import { ProviderRouter } from './providers/provider-router.js';
@@ -204,8 +206,10 @@ export async function startKernelServer(options?: {
   const access = localAccess(() => port, options?.devUi);
   const defaultWorkspacePath = options?.workspacePath ?? process.cwd();
 
+  await snapshotBeforeWorkbench(options?.dbPath ?? getHistoryDbPath());
   const db = initDatabase(options?.dbPath);
   const repo = new KernelRepository(db);
+  const workbench = new ProjectWorkbench(db, repo);
   const uploadManager = new UploadManager(repo);
   const quotaTracker = new ModelQuotaTracker();
   const scanner = new CliScanner(quotaTracker);
@@ -294,7 +298,7 @@ export async function startKernelServer(options?: {
       const found = repo.getSessionById(requestedSessionId);
       if (found) return found;
     }
-    return repo.ensureDefaultSession(defaultWorkspacePath, firstInstalledCli);
+    return workbench.active() ?? repo.ensureDefaultSession(defaultWorkspacePath, firstInstalledCli);
   };
 
   const getSupervisorIdFallback = (): string => {
@@ -331,6 +335,7 @@ export async function startKernelServer(options?: {
 
   app.get('/api/bootstrap', (c) => {
     const requestedId = c.req.query('sessionId');
+    if (!requestedId && c.req.query('timeline') === '1') workbench.initialize();
     const summary = resolveActiveSession(requestedId);
     const activeSession = repo.getSessionDetail(summary.id, c.req.query('timeline') === '1' ? {} : undefined);
     if (!activeSession) {
@@ -426,6 +431,28 @@ export async function startKernelServer(options?: {
   // 会话管理 (Sessions)
   // ==========================================================================
 
+  app.get('/api/workbench', (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(workbench.overview());
+  });
+  app.patch('/api/workbench', async (c) => {
+    const action = actionSchema.safeParse(await c.req.json().catch(() => null));
+    if (!action.success) return errorJson(c, 400, '工作台操作无效');
+    try { return c.json(workbench.change(action.data)); }
+    catch (err) { return errorJson(c, 409, err instanceof Error ? err.message : '无法更新标签'); }
+  });
+  app.get('/api/sessions/:id/draft', (c) => {
+    const id = c.req.param('id');
+    if (!repo.getSessionById(id)) return errorJson(c, 404, '会话不存在');
+    c.header('Cache-Control', 'no-store');
+    return c.json(workbench.draft(id));
+  });
+  app.put('/api/sessions/:id/draft', async (c) => {
+    const body = await c.req.json().catch(() => null);
+    try { return c.json(workbench.saveDraft(c.req.param('id'), body)); }
+    catch (err) { return errorJson(c, 409, err instanceof Error ? err.message : '无法保存草稿'); }
+  });
+
   app.get('/api/sessions', (c) => {
     return c.json({ sessions: repo.listSessions() });
   });
@@ -472,6 +499,9 @@ export async function startKernelServer(options?: {
   app.patch('/api/sessions/:id', async (c) => {
     const sessionId = c.req.param('id');
     const body = (await c.req.json().catch(() => ({}))) as UpdateSessionRequest;
+    if (body.workspacePath !== undefined && body.workspacePath !== repo.getSessionById(sessionId)?.workspacePath) {
+      return errorJson(c, 409, '不可移动原会话，请打开另一个项目或新建会话');
+    }
     const updated = repo.updateSession(sessionId, body);
     if (!updated) {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
@@ -495,6 +525,7 @@ export async function startKernelServer(options?: {
     if (!deleted) {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
     }
+    workbench.forget(sessionId);
     orchestrator.cleanupSessionState(sessionId);
     if (sessionId && !sessionId.includes('/') && !sessionId.includes('\\') && !sessionId.includes('..')) {
       const uploadsBase = path.resolve(getAgentHubRootDir(), 'uploads');

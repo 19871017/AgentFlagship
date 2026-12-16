@@ -1,3 +1,5 @@
+import { refreshBoardSoon, updateBoard } from './workbench';
+import { forgetDraft } from './composerDraft';
 import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { create } from 'zustand';
@@ -415,7 +417,8 @@ export interface OfficeStoreState extends RecoverySlice {
 
   // 会话与协同指令动作
   createSession: (payload?: CreateSessionRequest) => Promise<void>;
-  switchSession: (sessionId: string, deliveryFocus?: string) => Promise<void>;
+  planFocus: string | null;
+  switchSession: (sessionId: string, deliveryFocus?: string, planFocus?: string) => Promise<void>;
   updateActiveSession: (payload: UpdateSessionRequest) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
@@ -479,6 +482,7 @@ function applySessionDetail(
 export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   ...createRecoverySlice(set, get, store),
   bootstrapped: false,
+  planFocus: null,
   loading: false,
   wsStatus: 'disconnected',
   errorBanner: null,
@@ -687,6 +691,9 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   handleWsEvent: (event) => {
     const state = get();
+    if (['SESSION_RESUMED','SESSION_UPDATED','THREAD_UPDATED','MESSAGE_ADDED','MESSAGE_UPDATED','BATCH_REVIEW_UPDATED'].includes(event.type)) {
+      refreshBoardSoon();
+    }
     switch (event.type) {
       case 'SESSION_RESUMED': {
         if (event.sessionId !== state.activeSession?.id) break;
@@ -970,7 +977,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
       case 'AGENTS_UPDATED': {
         set({
-          agents: event.agents,
+          agents: event.agents.map(a => ({ ...a, isSupervisor: a.id === state.activeSession?.supervisorAgentId })),
           cliStore: event.cliStore,
         });
         break;
@@ -1022,6 +1029,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       }
 
       case 'ERROR': {
+        if (event.sessionId && event.sessionId !== state.activeSession?.id) break;
         set({ errorBanner: event.message });
         break;
       }
@@ -1197,15 +1205,22 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       ];
       get().resetRecoveries();
       const patch = applySessionDetail(detail);
+      const agents = get().agents.map(a => ({ ...a, isSupervisor: a.id === detail.session.supervisorAgentId }));
       set({
+        previewAttachment: null, pendingMentionInsert: null,
+        supervisorStreaming: detail.messages.some(m => m.streaming), agents,
+        routingPool: summarizeRoutingPool({ supervisorAgentId: detail.session.supervisorAgentId,
+          agents, providers: get().providers, policy: get().routingPolicy }),
         sessions,
         manualThreadLock: false,
         selectedRunId: 'latest',
+        planFocus: null,
         historyDrawerOpen: false,
         errorBanner: null,
         workspacePath: detail.session.workspacePath,
         ...patch,
       });
+      void updateBoard({ type: 'focus', sessionId: detail.session.id });
       get().sendWsEvent({ type: 'SUBSCRIBE_SESSION', sessionId: detail.session.id });
       void get().refreshRecoveries();
     } catch (err) {
@@ -1242,22 +1257,29 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     }
   },
 
-  switchSession: async (sessionId, deliveryFocus) => {
+  switchSession: async (sessionId, deliveryFocus, planFocus) => {
     const request = ++sessionRequest;
     try {
       const detail = await apiClient.getSession(sessionId);
       if (request !== sessionRequest) return;
       get().resetRecoveries();
       const patch = applySessionDetail(detail);
+      const agents = get().agents.map(a => ({ ...a, isSupervisor: a.id === detail.session.supervisorAgentId }));
       set({
+        previewAttachment: null, pendingMentionInsert: null,
+        supervisorStreaming: detail.messages.some(m => m.streaming), agents,
+        routingPool: summarizeRoutingPool({ supervisorAgentId: detail.session.supervisorAgentId,
+          agents, providers: get().providers, policy: get().routingPolicy }),
         manualThreadLock: false,
         selectedRunId: deliveryFocus ?? 'latest',
         deliveryFocus: deliveryFocus ?? null,
+        planFocus: planFocus ?? null,
         historyDrawerOpen: false,
         errorBanner: null,
         workspacePath: detail.session.workspacePath,
         ...patch,
       });
+      void updateBoard({ type: 'focus', sessionId });
       get().sendWsEvent({ type: 'SUBSCRIBE_SESSION', sessionId });
       void get().refreshRecoveries();
     } catch (err) {
@@ -1287,6 +1309,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   deleteSession: async (sessionId) => {
     try {
       await apiClient.deleteSession(sessionId);
+      forgetDraft(sessionId);
+      refreshBoardSoon();
       const remaining = get().sessions.filter((s) => s.id !== sessionId);
       set({ sessions: remaining });
       if (get().activeSession?.id === sessionId) {
@@ -1311,7 +1335,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         thinkingMode: payload.thinkingMode ?? get().thinkingMode,
       });
     } catch (err) {
-      set({ errorBanner: err instanceof Error ? err.message : '发送指令失败' });
+      if (get().activeSession?.id === active.id) set({ errorBanner: err instanceof Error ? err.message : '发送指令失败' });
       throw err;
     }
   },

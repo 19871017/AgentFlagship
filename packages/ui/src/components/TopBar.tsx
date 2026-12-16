@@ -1,3 +1,4 @@
+import { openProject } from './ProjectWorkbench';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -58,17 +59,12 @@ export const TopBar: React.FC = () => {
   const stopAll = useOfficeStore((s) => s.stopAll);
   const toggleStageFloat = useOfficeStore((s) => s.toggleStageFloat);
   const updateActiveSession = useOfficeStore((s) => s.updateActiveSession);
-  const createSession = useOfficeStore((s) => s.createSession);
 
   const inElectron = isElectronDesktop();
   const handlePickWorkspace = async () => {
     const dir = await pickWorkspaceDirectory();
     if (!dir) return;
-    const baseName = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
-    await createSession({
-      workspacePath: dir,
-      title: `${baseName} · 协同会话`,
-    });
+    await openProject(dir);
   };
 
   // 皇冠主控 Command Palette 状态（向下弹出）
@@ -451,9 +447,9 @@ export const TopBar: React.FC = () => {
             {(runningThreads > 0 || activeSession?.planStatus === 'EXECUTING') && (
               <button
                 type="button"
-                aria-label="终止全部运行中任务"
+                aria-label="终止当前会话运行中任务"
                 onClick={() => void stopAll()}
-                title="终止全部运行中任务"
+                title="终止当前会话运行中任务"
                 className="h-[24px] w-[24px] rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-red-600 dark:text-red-400 flex items-center justify-center transition-colors cursor-pointer"
               >
                 <Square className="w-2.5 h-2.5 fill-current" />

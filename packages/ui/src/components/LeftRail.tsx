@@ -76,8 +76,8 @@ export const LeftRail: React.FC = () => {
   }, [agents, supervisorId]);
 
   const recentSessions = useMemo(() => {
-    return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8);
-  }, [sessions]);
+    return sessions.filter(s => s.workspacePath === activeSession?.workspacePath).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8);
+  }, [sessions, activeSession?.workspacePath]);
 
   // 左侧栏默认只展示「已安装」的 CLI 与已配置的 API 虚拟成员，未安装工具收敛在「设置 → CLI 工具」
   const visibleAgents = useMemo(
@@ -165,7 +165,7 @@ export const LeftRail: React.FC = () => {
             {/* 区块 1：最近会话 */}
             <section className="flex flex-col min-h-0 shrink-0">
               <div className="px-1.5 pb-1 flex items-center justify-between text-[12px] font-medium text-ao-muted">
-                <span>最近会话</span>
+                <span>本项目最近会话</span>
                 <button
                   type="button"
                   onClick={() => setHistoryDrawerOpen(true)}

@@ -1,10 +1,12 @@
-# AgentFlagship · v1.6.6 desktop
+# AgentFlagship · v1.7.0 desktop
 
-**Coordinate local coding CLIs in a Git repository. Approve the plan, run tasks in separate worktrees, and check each requirement against the candidate commit before merging.** If a worker stops, resume the unfinished work instead of starting over.
+**Keep one Git project running while you review another.** Switch tabs, open pending plans and inspect merge candidates across repositories. Local coding CLIs work in isolated worktrees; resume only unfinished tasks.
 
-[Download AgentFlagship-1.6.6-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.6/AgentFlagship-1.6.6-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.6/SHA256SUMS) · [Release notes](./docs/releases/v1.6.6.md) · [简体中文](./README.md) · [MIT](./LICENSE)
+[Download AgentFlagship-1.7.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.7.0/AgentFlagship-1.7.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.7.0/SHA256SUMS) · [Release notes](./docs/releases/v1.7.0.md) · [简体中文](./README.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS on Apple Silicon only. Ad hoc signed, not Developer ID signed or notarized.
+
+[Workspace tabs, data and rollback](./docs/workbench.md#english) · Saved drafts and uploads follow their session. Hiding a tab never cancels a job; restart does not silently re-dispatch it.
 
 ![The plan proposes Codex for the API and withholds a documentation recommendation due to limited data](./docs/media/workstation.png)
 
@@ -30,7 +32,7 @@ The default concurrency is three workers (configurable from one to six), with up
 
 ## Install or upgrade
 
-Download both files above to the same folder. Run `shasum -a 256 -c SHA256SUMS`. Stop unless it reports `AgentFlagship-1.6.6-arm64.dmg: OK`. Quit the previous app and back up `~/.agenthub/` before replacing the app in Applications. Restore a matching backup for a downgrade.
+Download both files above to the same folder. Run `shasum -a 256 -c SHA256SUMS`. Stop unless it reports `AgentFlagship-1.7.0-arm64.dmg: OK`. Quit the previous app and back up `~/.agenthub/` before replacing the app in Applications. Restore a matching backup for a downgrade.
 
 This personal build is not notarized. Ad hoc signing and hashes do not prove publisher identity. Only if you trust the source and have verified the download, and the sole remaining issue is a quarantine warning, remove the attribute on this app alone:
 

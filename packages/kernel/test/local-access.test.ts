@@ -30,7 +30,7 @@ async function fixture(t: TestContext) {
 
 test('HTTP: private health and bootstrap, 401 without session, 403 outside the local origin and host allowlist', async t => {
   const { kernel, base, headers } = await fixture(t);
-  for (const path of ['/api/health','/api/bootstrap','/api/uploads/test/file','/api/workspace/asset']) {
+  for (const path of ['/api/health','/api/bootstrap','/api/workbench','/api/sessions/test/draft','/api/uploads/test/file','/api/workspace/asset']) {
     assert.equal((await fetch(base + path)).status, 401);
   }
   const health = base + '/api/health';
@@ -122,4 +122,20 @@ test('authenticated approval dispatches once through HTTP, SQLite, queue and iso
   assert.ok(kernel.repo.getManagedRun('run_'+plan.planId)?.settled);
   assert.deepEqual(calls,['worker']);
   assert.equal(kernel.repo.listThreadsBySession(session.id).length, 1);
+});
+
+test('workbench cannot silently relocate the active session; a failed edit preserves its draft', async t => {
+  const { kernel, headers, base } = await fixture(t);
+  const session = kernel.repo.listSessions()[0];
+  const url = base + '/api/sessions/' + session.id;
+  const put = await fetch(url + '/draft', { method:'PUT', headers,
+    body:JSON.stringify({revision:0,text:'本项目',attachmentIds:[]}) });
+  assert.equal(put.status,200);
+  const move = await fetch(url,{method:'PATCH',headers,body:JSON.stringify({workspacePath:'/another-project'})});
+  assert.equal(move.status,409);
+  assert.equal(kernel.repo.getSessionById(session.id)?.workspacePath,session.workspacePath);
+  const load = await fetch(url + '/draft',{headers});
+  assert.equal((await load.json()).text,'本项目');
+  const invalid = await fetch(base + '/api/workbench',{method:'PATCH',headers,body:JSON.stringify({type:'delete'})});
+  assert.equal(invalid.status,400);
 });

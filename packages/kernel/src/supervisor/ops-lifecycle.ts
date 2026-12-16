@@ -77,7 +77,8 @@ export async function stopAll(this: Port, sessionId: string): Promise<void> {
     this.deps.ptyManager.kill(threadId);
   }
 
-  this.deps.scanner.clearAllRuntimeOverlays();
+  // Other resident projects still own their workers. The per-thread finally block
+  // releases each overlay along with its execution slot; never clear the entire pool.
 
   const sysMsg = this.deps.repo.addMessage({
     sessionId,

@@ -39,7 +39,9 @@ import {
 } from '../utils/format';
 import { CliBrandIcon, getCliTheme, getCliTileStyle } from '../utils/cliTheme';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
-import { type PendingAttachmentItem, renderFormattedText } from './ChatStreaming';
+import { useComposerDraft } from '../store/composerDraft';
+import { apiClient } from '../api/client';
+import { renderFormattedText } from './ChatStreaming';
 import { ExecutionFeedbackCard } from './ExecutionFeedbackCard';
 import { StreamingPlanCard, PlanApprovalCard } from './PlanCards';
 
@@ -63,15 +65,14 @@ export const GroupChat: React.FC = () => {
   const openStageFloat = useOfficeStore((s) => s.openStageFloat);
   const openSettings = useOfficeStore((s) => s.openSettings);
   const sendMessage = useOfficeStore((s) => s.sendMessage);
-  const uploadAttachment = useOfficeStore((s) => s.uploadAttachment);
+  const planFocus = useOfficeStore((s) => s.planFocus);
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
   const setThinkingMode = useOfficeStore((s) => s.setThinkingMode);
   const consumePendingMention = useOfficeStore((s) => s.consumePendingMention);
 
-  const [inputText, setInputText] = useState('');
-  const [sending, setSending] = useState(false);
+  const draft = useComposerDraft(activeSession?.id ?? '');
+  const { inputText, setInputText, sending, setSending, pendingAttachments, setPendingAttachments } = draft;
   const [draggingOver, setDraggingOver] = useState(false);
-  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachmentItem[]>([]);
   const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
   const [prerequisitesActive, setPrerequisitesActive] = useState(true);
 
@@ -193,22 +194,24 @@ export const GroupChat: React.FC = () => {
   }, [inputText]);
 
   useEffect(() => {
-    if (!pendingMentionInsert) return;
+    if (!pendingMentionInsert || !draft.ready) return;
     setInputText((prev) => {
       const prefix = prev && !prev.endsWith(' ') ? `${prev} ` : prev;
       return `${prefix}@${pendingMentionInsert} `;
     });
     consumePendingMention();
     textareaRef.current?.focus();
-  }, [pendingMentionInsert, consumePendingMention]);
+  }, [pendingMentionInsert, consumePendingMention, draft.ready, setInputText]);
 
   useEffect(() => {
-    return () => {
-      pendingAttachments.forEach((item) => {
-        if (item.previewObjectUrl) URL.revokeObjectURL(item.previewObjectUrl);
-      });
-    };
-  }, []);
+    if (!planFocus) return;
+    const target = document.getElementById('approval-' + planFocus);
+    if (!target) return;
+    followTail.current = false;
+    target.scrollIntoView({ block: 'center' });
+    target.focus({ preventScroll: true });
+    useOfficeStore.setState({ planFocus: null });
+  }, [planFocus, messages]);
 
   const enabledSkills = useMemo(() => skills.filter((s) => s.enabled), [skills]);
   const enabledPrerequisiteSkills = useMemo(
@@ -316,7 +319,7 @@ export const GroupChat: React.FC = () => {
   const handleUploadFiles = useCallback(
     async (files: FileList | File[]) => {
       const list = Array.from(files);
-      if (list.length === 0) return;
+      if (list.length === 0 || !sessionId || !draft.ready) return;
 
       for (const file of list) {
         const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -335,7 +338,7 @@ export const GroupChat: React.FC = () => {
         ]);
 
         try {
-          const uploaded = await uploadAttachment(file);
+          const { attachment: uploaded } = await apiClient.uploadAttachment(sessionId, file);
           setPendingAttachments((prev) =>
             prev.map((item) =>
               item.localId === localId
@@ -358,7 +361,7 @@ export const GroupChat: React.FC = () => {
         }
       }
     },
-    [uploadAttachment],
+    [sessionId, draft.ready, setPendingAttachments],
   );
 
   const removePendingAttachment = (localId: string) => {
@@ -375,6 +378,7 @@ export const GroupChat: React.FC = () => {
       .filter((i) => !i.uploading && i.attachment)
       .map((i) => i.attachment!);
 
+    if (!draft.ready || useOfficeStore.getState().activeSession?.id !== sessionId) return;
     if ((!trimmed && readyAtts.length === 0) || sending) return;
     if (pendingAttachments.some((i) => i.uploading)) return;
 
@@ -406,16 +410,18 @@ export const GroupChat: React.FC = () => {
         skillName,
         disablePrerequisites: enabledPrerequisiteSkills.length > 0 ? !prerequisitesActive : false,
       });
+      pendingAttachments.forEach((item) => {
+        if (item.previewObjectUrl) URL.revokeObjectURL(item.previewObjectUrl);
+      });
+      draft.clearSent(inputText, pendingAttachments);
+      if (useOfficeStore.getState().activeSession?.id !== sessionId) return;
       if (history && browsing) void turnPage('latest');
       setHistoryEnd(undefined);
       followTail.current = true;
       timelineEndRef.current?.scrollIntoView({ block: 'end' });
-      setInputText('');
       setCommandMenu(null);
-      pendingAttachments.forEach((item) => {
-        if (item.previewObjectUrl) URL.revokeObjectURL(item.previewObjectUrl);
-      });
-      setPendingAttachments([]);
+    } catch {
+      // A failed send leaves the draft intact; the store displays the error.
     } finally {
       setSending(false);
     }
@@ -792,7 +798,10 @@ export const GroupChat: React.FC = () => {
                   (msg.type === 'PLAN_APPROVAL_CARD' || msg.type === 'SUPERVISOR_PLAN') &&
                   msg.planPayload
                 ) {
-                  return <PlanApprovalCard key={JSON.stringify([msg.sessionId,msg.id,msg.planPayload.planId,msg.planPayload.revisionCount])} message={msg} plan={msg.planPayload} />;
+                  return <div key={JSON.stringify([msg.sessionId,msg.id,msg.planPayload.planId,msg.planPayload.revisionCount])}
+                    id={'approval-' + msg.id} tabIndex={-1} className="rounded-xl focus:outline-sky-500">
+                    <PlanApprovalCard message={msg} plan={msg.planPayload} />
+                  </div>;
                 }
 
                 // 3. 主 Agent 工作任务完成汇报卡片（保留完整模型回答与代码块，支持展开全文）
@@ -1083,11 +1092,15 @@ export const GroupChat: React.FC = () => {
               )}
             </AnimatePresence>
 
+            {draft.status === 'failed' && <button type="button" onClick={draft.retry} role="alert"
+              className="text-xs px-4 py-1 text-amber-600 dark:text-amber-400">草稿未同步：{draft.error} · 重试</button>}
             {/* 宽敞多行指令输入框（min-h-[82px]，随内容自动撑高至 220px） */}
             <textarea
               ref={textareaRef}
+              disabled={!draft.ready}
               data-testid="composer-textarea"
               aria-label="研发指令输入框"
+              data-draft={draft.status}
               value={inputText}
               onChange={(e) => {
                 const val = e.target.value;
@@ -1342,7 +1355,7 @@ export const GroupChat: React.FC = () => {
                 type="button"
                 data-testid="composer-send-button"
                 disabled={
-                  sending ||
+                  !draft.ready || sending ||
                   pendingAttachments.some((i) => i.uploading) ||
                   (!inputText.trim() && pendingAttachments.length === 0)
                 }

@@ -1,6 +1,7 @@
 import { kernelFetch } from './session';
 import type {
   AgentInfo,
+  ComposerDraft, Workbench, WorkbenchAction,
   ApiErrorResponse,
   DeliveryReceipt,
   ProjectInsights,
@@ -131,6 +132,16 @@ function unwrapSessionDetail(payload: unknown): SessionDetail | null {
  * 严格对齐后端端点契约
  */
 export const apiClient = {
+  workbench(action?: WorkbenchAction) {
+    return requestJson<Workbench>('/api/workbench', action ? { method: 'PATCH', body: JSON.stringify(action) } : {});
+  },
+  draft(id: string) {
+    return requestJson<ComposerDraft>('/api/sessions/' + encodeURIComponent(id) + '/draft');
+  },
+  saveDraft(id: string, patch: { text: string; revision: number; attachmentIds: string[] }) {
+    return requestJson<{ revision: number }>('/api/sessions/' + encodeURIComponent(id) + '/draft',
+      { method: 'PUT', body: JSON.stringify(patch), keepalive: patch.text.length < 12000 });
+  },
   /** 获取启动初始化全量数据（历史会话、活跃会话、智能体、CLI 商店、Skill、Provider、记忆） */
   bootstrap(): Promise<BootstrapPayload> {
     return requestJson<BootstrapPayload>('/api/bootstrap?timeline=1', { cache: 'no-store' });

@@ -1,3 +1,4 @@
+import { openProject, ProjectWorkbench } from './components/ProjectWorkbench';
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, RefreshCw, X } from 'lucide-react';
@@ -48,6 +49,7 @@ const INSPECTOR_DOCK_MIN_WIDTH = 1440;
 const MIN_CENTER_CHAT_WIDTH = 560;
 
 export const App: React.FC = () => {
+  const activeId = useOfficeStore(s => s.activeSession?.id);
   const bootstrapped = useOfficeStore((s) => s.bootstrapped);
   const loading = useOfficeStore((s) => s.loading);
   const inspectorOpen = useOfficeStore((s) => s.inspectorOpen);
@@ -103,11 +105,7 @@ export const App: React.FC = () => {
         void (async () => {
           const dir = await pickWorkspaceDirectory();
           if (!dir) return;
-          const baseName = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
-          await createSession({
-            workspacePath: dir,
-            title: `${baseName} · 协同会话`,
-          });
+          await openProject(dir);
         })();
       } else if (action === 'open-settings') {
         openSettings('cli');
@@ -276,6 +274,7 @@ export const App: React.FC = () => {
     <div className="h-screen w-screen flex flex-col bg-ao-canvas text-ao-primary overflow-hidden">
       {/* 顶部 52px 精密遥测指挥栏 */}
       <TopBar />
+      {bootstrapped && <ProjectWorkbench />}
 
       {/* 极简系统错误 / 连接提示横幅 */}
       {errorBanner && (
@@ -332,7 +331,7 @@ export const App: React.FC = () => {
             data-testid="center-cockpit-column"
             className="flex-1 min-w-0 flex flex-col overflow-hidden bg-ao-canvas"
           >
-            <GroupChat />
+            <GroupChat key={activeId} />
           </div>
 
           {/* 2.5. 按需侧边铺满工作台（首次点击顶栏视图时在此自适应铺满，二次点击可拉出为独立浮窗） */}
