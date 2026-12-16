@@ -119,7 +119,7 @@ export async function rehearseUpgrade(dir, kernel) {
   console.log(`[mac] v1.2.0 样本备份、升级和恢复通过，schema 4 → ${kernel.LATEST_SCHEMA_VERSION}`);
 }
 
-export async function verifyImage(image, expected, local = join(desktop, '../kernel/dist/db/database.js')) {
+export async function verifyImage(image, expected, local = join(desktop, '../kernel/dist/db/database.js'), expectedCommit) {
   run('hdiutil', ['verify', image]);
   const dir = fs.mkdtempSync(join(dirname(image), '.verify-'));
   const mount = join(dir, 'mount');
@@ -131,6 +131,10 @@ export async function verifyImage(image, expected, local = join(desktop, '../ker
     mounted = true;
     const source = join(mount, appName);
     verifyApp(source, expected);
+    if (expectedCommit) {
+      const info = readJson(join(source, 'Contents/Resources/ui/build-info.json'));
+      if (info.gitCommit !== expectedCommit || info.channel !== 'stable') throw new Error('镜像提交或通道不符');
+    }
     run('ditto', [source, installed]);
     run('hdiutil', ['detach', mount]);
     mounted = false;

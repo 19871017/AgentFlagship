@@ -1,7 +1,7 @@
 {
   "name": "@agent-office/ui",
   "license": "MIT",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5173",

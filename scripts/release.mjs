@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { verifyVersion } from './verify-version.mjs';
+
+const repo = '19871017/agent-office';
+const root = resolve(import.meta.dirname, '..');
+const run = (tool, ...args) => execFileSync(tool, args, { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim();
+const git = (...args) => run('git', ...args);
+const gh = (...args) => run('gh', ...args);
+const api = path => JSON.parse(gh('api', 'repos/' + repo + '/' + path));
+const sha = data => createHash('sha256').update(data).digest('hex');
+const fileName = v => 'AgentFlagship-' + v + '-arm64.dmg';
+
+export function checkLinks(text, version) {
+  const prefix = 'https://github.com/' + repo + '/releases/download/v' + version + '/';
+  for (const file of [fileName(version), 'SHA256SUMS']) {
+    assert.ok(text.includes('](' + prefix + file + ')'), 'README 下载链接不匹配：' + file);
+  }
+}
+
+export function checkAssets(data, tag, draft, hashes) {
+  assert.equal(data.tag_name, tag);
+  assert.equal(data.draft, draft);
+  assert.equal(data.prerelease, false);
+  assert.deepEqual(data.assets.map(a => a.name).sort(), Object.keys(hashes).sort());
+  for (const file of data.assets) {
+    assert.equal(file.state, 'uploaded');
+    assert.equal(file.digest, 'sha256:' + hashes[file.name], '远端摘要错误：' + file.name);
+  }
+}
+
+export function checkRefs(refs, commit, tag) {
+  const entries = Object.fromEntries(refs.split('\n').map(line => line.split('\t').reverse()));
+  assert.match(commit, /^[a-f0-9]{40}$/);
+  assert.equal(entries['refs/heads/main'], commit, '远端 main 已变化');
+  assert.equal(entries['refs/tags/' + tag + '^{}'], commit, '远端附注标签不符');
+}
+
+export function checkCI(data, commit) {
+  assert.equal(data.head_sha, commit);
+  assert.equal(data.head_branch, 'main');
+  assert.equal(data.event, 'push');
+  assert.equal(data.conclusion, 'success');
+  assert.equal(data.status, 'completed');
+}
+
+export function checkPairs(tags, releases) {
+  const published = releases.filter(r => !r.draft).map(r => r.tag_name).sort();
+  assert.deepEqual(published, [...tags].sort(), '远端标签与公开 Release 不一致');
+}
+
+async function main(mode) {
+  const {version, channel} = verifyVersion(root);
+  assert.equal(channel, 'stable');
+  const tag = 'v' + version;
+  const file = fileName(version);
+  checkLinks(readFileSync(join(root, 'README.md'), 'utf8'), version);
+  if (mode === 'check') return;
+  if (mode === 'audit') {
+    const list = endpoint => JSON.parse(gh('api', '--paginate', '--slurp', 'repos/' + repo + '/' + endpoint + '?per_page=100')).flat();
+    const tags = list('tags').map(t => t.name);
+    checkPairs(tags, list('releases'));
+    console.log('Published releases match all tags:', tags.length);
+    return;
+  }
+  assert.ok(['prepare','draft','publish','verify'].includes(mode), '使用 check / prepare / draft / publish / verify / audit');
+  assert.equal(process.platform + '-' + process.arch, 'darwin-arm64');
+  assert.equal(git('status','--porcelain'), '', '工作树必须干净');
+  const commit = git('rev-parse', 'HEAD');
+  const output = join(root, 'packages/desktop/release');
+  const image = join(output, file);
+  const sums = join(output, 'SHA256SUMS');
+  const {verifyChecksum, verifyImage} = await import('../packages/desktop/scripts/package-mac.mjs');
+  const line = await verifyChecksum(image);
+  if (mode === 'prepare') {
+    await verifyImage(image, version, undefined, git('rev-parse', '--short', 'HEAD'));
+    writeFileSync(sums, line);
+    console.log('Local image verified:', commit, line.trim());
+    return;
+  }
+  assert.equal(readFileSync(sums, 'utf8'), line);
+  const hashes = {[file]: line.slice(0,64), SHA256SUMS: sha(line)};
+  const notes = join(root,'docs/releases',tag + '.md');
+  const verifyRemote = () => {
+    const origin = git('remote','get-url','origin');
+    assert.ok(['https://github.com/','git@github.com:'].some(base => [base+repo,base+repo+'.git'].includes(origin)));
+    checkRefs(git('ls-remote','origin','refs/heads/main','refs/tags/'+tag+'^{}'), commit, tag);
+    const runs = api('actions/workflows/ci.yml/runs?event=push&branch=main&head_sha='+commit);
+    checkCI(runs.workflow_runs[0], commit);
+  };
+  verifyRemote();
+  const release = (...args) => gh('release', ...args, '-R', repo);
+  if (mode === 'draft') {
+    await verifyImage(image, version, undefined, git('rev-parse','--short','HEAD'));
+    console.log(release('create', tag, '--draft','--verify-tag','--target',commit,'--title','AgentFlagship '+tag,
+      '--notes-file',notes,image,sums));
+  }
+  if (mode !== 'verify') {
+    const id = JSON.parse(release('view', tag, '--json','databaseId')).databaseId;
+    const draft = api('releases/' + id);
+    checkAssets(draft,tag,true,hashes);
+    assert.equal(draft.body.replaceAll('\r\n','\n').trim(),readFileSync(notes,'utf8').trim());
+    console.log('Draft verified', id, tag, hashes);
+    if (mode === 'draft') return;
+    verifyRemote();
+    console.log(release('edit', tag,'--draft=false','--latest'));
+  }
+  const latest = api('releases/latest');
+  checkAssets(latest, tag, false, hashes);
+  const dir = mkdtempSync(join(tmpdir(),'agentflagship-download-'));
+  try {
+    release('download',tag,'--dir',dir,'--pattern',file,'--pattern','SHA256SUMS');
+    for (const name of Object.keys(hashes)) assert.equal(sha(readFileSync(join(dir,name))),hashes[name]);
+    console.log('Latest verified by download:',latest.html_url,commit,hashes);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main(process.argv[2] ?? 'check');

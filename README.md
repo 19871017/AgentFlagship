@@ -1,8 +1,8 @@
-# AgentFlagship · v1.6.2 源码
+# AgentFlagship · v1.6.3 桌面版
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)
 
-[v1.6.2 版本说明](./docs/releases/v1.6.2.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.6.3 版本说明](./docs/releases/v1.6.3.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 [MIT License](./LICENSE) · Copyright (c) 2026 19871017
 
@@ -14,9 +14,10 @@
 
 ## 完整版桌面程序下载
 
-当前源码 v1.6.2；公开安装包仍为 [v1.2.0](https://github.com/19871017/agent-office/releases/tag/v1.2.0)，不含 [v1.6.1 的会话认证](./docs/releases/v1.6.1.md)。
+[下载 AgentFlagship-1.6.3-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.3/AgentFlagship-1.6.3-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.3/SHA256SUMS) · [发布清单](./docs/RELEASING.md)
 
-- **macOS (Apple Silicon `arm64`) 完整版安装包**：前往 [GitHub 最新稳定版](https://github.com/19871017/agent-office/releases/latest) 下载该版本的 arm64.dmg，双击打开后将 `AgentFlagship.app` 拖入「应用程序（Applications）」文件夹即可使用。
+仅适用于 **macOS Apple Silicon**。把安装包和校验文件放在同一目录，执行 `shasum -a 256 -c SHA256SUMS`。仅在输出文件名和 `OK` 后打开 DMG，将应用拖入「应用程序」。旧版用户请先退出程序并备份数据。发布过程中若链接尚未生效，请以 [最新正式 Release](https://github.com/19871017/agent-office/releases/latest) 的版本为准，不要混用校验文件。
+
 - **macOS 首次打开（未使用 Developer ID 签名，未经 Apple 公证）**：个人自用构建不做付费公证。本地 ad hoc 签名不证明开发者身份。只在确认安装包来自本仓库 Release 且 SHA-256 与该版本公布的校验值一致后，才考虑以下操作；没有可核对的校验值、校验失败或怀疑包已损坏时请停止，改从源码构建。如果只是 macOS 隔离提示，确认信任后可仅移除这个应用的隔离属性，不要关闭系统安全检查：
   ```bash
   xattr -dr com.apple.quarantine /Applications/AgentFlagship.app

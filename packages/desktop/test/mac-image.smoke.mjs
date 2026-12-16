@@ -23,6 +23,7 @@ test('临时 DMG 只读挂载后执行隔离安装，成功和拒绝旧版本后
   const before = fs.readdirSync(dir);
   await mac.verifyImage(dmg, '1.3.0', local);
   assert.deepEqual(fs.readdirSync(dir), before);
+  await assert.rejects(mac.verifyImage(dmg, '1.3.0', local, 'abcdef1'), /镜像提交/);
   await assert.rejects(mac.verifyImage(dmg, '1.2.0', local), /版本/);
   assert.deepEqual(fs.readdirSync(dir), before);
 });
