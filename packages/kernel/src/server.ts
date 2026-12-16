@@ -324,7 +324,7 @@ export async function startKernelServer(options?: {
   app.get('/api/bootstrap', (c) => {
     const requestedId = c.req.query('sessionId');
     const summary = resolveActiveSession(requestedId);
-    const activeSession = repo.getSessionDetail(summary.id);
+    const activeSession = repo.getSessionDetail(summary.id, c.req.query('timeline') === '1' ? {} : undefined);
     if (!activeSession) {
       return errorJson(c, 500, '无法初始化激活会话');
     }
@@ -425,7 +425,7 @@ export async function startKernelServer(options?: {
   app.post('/api/sessions', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as CreateSessionRequest;
     const summary = repo.createSession(body, defaultWorkspacePath, firstInstalledCli);
-    const detail = repo.getSessionDetail(summary.id);
+    const detail = repo.getSessionDetail(summary.id, c.req.query('timeline') === '1' ? {} : undefined);
     if (!detail) {
       return errorJson(c, 500, '创建会话失败');
     }
@@ -433,9 +433,28 @@ export async function startKernelServer(options?: {
     return c.json({ session: detail }, 201);
   });
 
+  app.get('/api/sessions/:id/timeline', (c) => {
+    const before = c.req.query('before');
+    const after = c.req.query('after');
+    if ((before !== undefined && after !== undefined) || [before, after].some(id => id !== undefined && (!id || id.length > 256))) {
+      return errorJson(c, 400, '历史分页参数无效');
+    }
+    const page = repo.timeline(c.req.param('id'), { before, after });
+    if (!page) return errorJson(c, 409, '历史定位已失效，请回到最新消息');
+    c.header('Cache-Control', 'no-store');
+    return c.json(page);
+  });
+
+  app.get('/api/sessions/:id/original-instruction', (c) => {
+    const runId = c.req.query('runId');
+    if (!runId) return errorJson(c, 400, '缺少任务编号');
+    c.header('Cache-Control', 'no-store');
+    return c.json({ text: repo.originalInstruction(c.req.param('id'), runId) });
+  });
+
   app.get('/api/sessions/:id', (c) => {
     const sessionId = c.req.param('id');
-    const detail = repo.getSessionDetail(sessionId);
+    const detail = repo.getSessionDetail(sessionId, c.req.query('timeline') === '1' ? {} : undefined);
     if (!detail) {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
     }
@@ -1578,8 +1597,16 @@ export async function startKernelServer(options?: {
           if (parsed.resume === true && !resumed) {
             resumed = true;
             const sessionId = parsed.sessionId;
-            const detail = repo.getSessionDetail(sessionId);
-            const event: WsServerEvent = { type:'SESSION_RESUMED', sessionId, detail };
+            const cursor = parsed.timeline;
+            const end = typeof cursor?.end === 'string' && cursor.end.length <= 256 ? cursor.end : undefined;
+            const detail = repo.getSessionDetail(sessionId, cursor ? { end } : undefined);
+            const history = detail?.history;
+            const order = history && detail?.messages.map(m => m.id);
+            // The receiving window reconstructs this exact order. Missing IDs represent deletions.
+            if (history && detail && cursor?.known) {
+              detail.messages = detail.messages.filter(m => cursor.known[m.id] !== history.versions[m.id]);
+            }
+            const event: WsServerEvent = { type:'SESSION_RESUMED', sessionId, detail, order };
             socket.send(JSON.stringify(event));
           }
         } else if (parsed.type === 'PTY_INPUT') {

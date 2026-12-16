@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.0 稳定构建
+# AgentFlagship · v1.5.1 稳定构建
 
-[v1.5.0 版本说明](./docs/releases/v1.5.0.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.5.1 版本说明](./docs/releases/v1.5.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -25,6 +25,10 @@
   ```
 
 ---
+
+## v1.5.1 · 长会话按需读取与增量重连
+
+打开会话只取最近 100 条主时间轴消息，额外保留待确认卡。查看历史时断线，恢复后仍定位到原页，变更的消息才重发正文。旧接口保持兼容。[版本说明与验证边界](./docs/releases/v1.5.1.md)
 
 ## v1.5.0 · 长会话翻页，不错过待确认方案
 
