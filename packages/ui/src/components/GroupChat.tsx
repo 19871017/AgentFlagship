@@ -50,6 +50,7 @@ import { DispatchAdvice } from './DispatchAdvice';
 import type { DispatchSelection } from '@agent-office/shared';
 import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { isVisible } from '../utils/timeline';
 import { historyWindow, HISTORY_PAGE_SIZE } from '../utils/historyWindow';
 import { RecoveryPanel } from './RecoveryPanel';
 import {
@@ -1575,22 +1576,21 @@ export const GroupChat: React.FC = () => {
     inputText.trim().length > 0 || pendingAttachments.length > 0;
 
   // 主聊天仅保留：我与主 Agent 对话 + 工作任务汇总反馈（过滤子 Agent 接单卡片与内部返工刷屏）
-  const mainChatMessages = useMemo(() => {
-    return messages.filter((msg) => {
-      if (msg.type === 'THREAD_CARD') return false;
-      if (
-        msg.type === 'SYSTEM_EVENT' &&
-        (msg.content.includes('未通过质检') || /触发第\s*\d+\s*次返工/.test(msg.content))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [messages]);
-
+  const mainChatMessages = useMemo(() => messages.filter(isVisible), [messages]);
   const sessionId = activeSession?.id;
+  const history = useOfficeStore(s => s.history);
+  const turnPage = useOfficeStore(s => s.turnPage);
   const [historyEnd, setHistoryEnd] = useState<string>();
-  const page = useMemo(() => historyWindow(mainChatMessages, historyEnd), [mainChatMessages, historyEnd]);
+  const page = useMemo(() => {
+    if (!history) return historyWindow(mainChatMessages, historyEnd);
+    return {
+      visible: mainChatMessages, start: history.start, total: history.total,
+      end: history.start + history.ids.length,
+      older: history.start > 0 ? history.ids[0] : undefined, newer: history.ids.at(-1),
+      pending: mainChatMessages.filter(m => m.planPayload?.status === 'PENDING').length,
+    };
+  }, [mainChatMessages, historyEnd, history]);
+  const pageKey = history && page.end < page.total ? history.ids.at(-1) : historyEnd;
   const browsing = page.end < page.total;
   const followTail = useRef(true);
   const lastMessage = mainChatMessages.at(-1);
@@ -1607,7 +1607,7 @@ export const GroupChat: React.FC = () => {
     if (!scroller) return;
     followTail.current = !browsing;
     scroller.scrollTop = browsing ? 0 : scroller.scrollHeight;
-  }, [historyEnd, browsing, sessionId]);
+  }, [historyEnd, pageKey, browsing, sessionId]);
 
   useLayoutEffect(() => {
     const scroller = timelineScrollRef.current;
@@ -1853,6 +1853,7 @@ export const GroupChat: React.FC = () => {
         skillName,
         disablePrerequisites: enabledPrerequisiteSkills.length > 0 ? !prerequisitesActive : false,
       });
+      if (history && browsing) void turnPage('latest');
       setHistoryEnd(undefined);
       followTail.current = true;
       timelineEndRef.current?.scrollIntoView({ block: 'end' });
@@ -1964,7 +1965,7 @@ export const GroupChat: React.FC = () => {
 
   // 历史/旧后端兜底：如果最新轮次已全部完成且消息中未含对应的 EXECUTION_FEEDBACK，则合成一条简洁结果反馈卡
   const showSyntheticLatestFeedback = useMemo(() => {
-    if (!latestBatch || latestBatch.threads.some(t => t.runId?.startsWith('run_plan_')) || latestBatch.threads.length === 0 || liveThreads.length > 0) {
+    if (browsing || !latestBatch || latestBatch.threads.some(t => t.runId?.startsWith('run_plan_')) || latestBatch.threads.length === 0 || liveThreads.length > 0) {
       return false;
     }
     const latestThreadIds = new Set(latestBatch.threads.map((t) => t.id));
@@ -1975,7 +1976,7 @@ export const GroupChat: React.FC = () => {
           m.timestamp >= latestBatch.startedAt),
     );
     return !hasNativeFeedback;
-  }, [latestBatch, liveThreads.length, mainChatMessages]);
+  }, [latestBatch, liveThreads.length, mainChatMessages, browsing]);
 
   /** 工具底栏点击触发 @ 点名或 / 技能补全菜单 */
   const insertTriggerChar = (trigger: '@' | '/') => {
@@ -2161,11 +2162,11 @@ export const GroupChat: React.FC = () => {
       {page.total > HISTORY_PAGE_SIZE && (
         <nav aria-label="对话历史" className="relative z-10 flex flex-wrap justify-center items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-ao-secondary border-b border-ao-hairline">
           <button type="button" data-testid="history-older" disabled={!page.older}
-            className="text-ao-accent disabled:text-ao-muted disabled:opacity-50" onClick={() => setHistoryEnd(page.older)}>较早一页</button>
+            className="text-ao-accent disabled:text-ao-muted disabled:opacity-50" onClick={() => history ? void turnPage('older') : setHistoryEnd(page.older)}>较早一页</button>
           <span className="font-mono-tabular">{page.start + 1}–{page.end} / {page.total}</span>
           {browsing && <>
-            <button type="button" data-testid="history-newer" className="text-ao-accent" onClick={() => setHistoryEnd(page.newer)}>较新一页</button>
-            <button type="button" data-testid="history-latest" className="text-ao-accent" onClick={() => setHistoryEnd(undefined)}>
+            <button type="button" data-testid="history-newer" className="text-ao-accent" onClick={() => history ? void turnPage('newer') : setHistoryEnd(page.newer)}>较新一页</button>
+            <button type="button" data-testid="history-latest" className="text-ao-accent" onClick={() => history ? void turnPage('latest') : setHistoryEnd(undefined)}>
               回到最新（<span>{page.total - page.end} 条</span>）
             </button>
           </>}

@@ -47,7 +47,7 @@ test('切换会话后忽略迟到快照和其他工作区、会话的结果', as
   const current = { ...preview, sessionId: 's2', workspace: '/work2' };
   globalThis.fetch = async url => {
     if (url === '/api/sessions/s%2F1/recoveries') return first.promise;
-    if (url === '/api/sessions/s2') return Response.json({ session: second, threads: [], messages: [], memories: [] });
+    if (url === '/api/sessions/s2?timeline=1') return Response.json({ session: second, threads: [], messages: [], memories: [] });
     if (url === '/api/sessions/s2/recoveries') return Response.json([preview, { ...preview, sessionId: 's2' }, current]);
     throw new Error(url);
   };
@@ -229,8 +229,8 @@ test('快速切换时最后选择生效，旧会话已提交的结果不能刷�
   globalThis.fetch = async (url, init) => {
     if (init.method === 'POST') return post.promise;
     if (url === '/api/sessions/s%2F1/recoveries') return Response.json([preview]);
-    if (url === '/api/sessions/s%2F1') return first.promise;
-    if (url === '/api/sessions/s2') return Response.json({ session: second, messages: [], threads: [], memories: [] });
+    if (url === '/api/sessions/s%2F1?timeline=1') return first.promise;
+    if (url === '/api/sessions/s2?timeline=1') return Response.json({ session: second, messages: [], threads: [], memories: [] });
     if (url === '/api/sessions/s2/recoveries') { reads++; return Response.json([current]); }
     throw new Error(url);
   };
@@ -259,4 +259,27 @@ test('交付快照按会话、批次、修订去重，迟到快照不回退已�
   assert.deepEqual(state().deliveries,[merged]);
   state().resetRecoveries();
   assert.deepEqual(state().deliveries,[]);
+});
+
+test('旧页请求晚于会话切换时不得覆盖新会话内容', async () => {
+  const pending = Promise.withResolvers();
+  const history = { start: 100, total: 101, ids: ['old'], versions: {} };
+  const second = { id: 's2', workspacePath: '/work2' };
+  const messages = [{ id: 'new', sessionId: second.id }];
+  store.setState({ history, messages: [{ id: 'old', sessionId: session.id }] });
+  let pageCalls = 0;
+  globalThis.fetch = async url => {
+    if (url === '/api/sessions/s%2F1/timeline?before=old') { pageCalls++; return pending.promise; }
+    if (url === '/api/sessions/s2?timeline=1') return Response.json({ session: second, messages, threads: [], memories: [] });
+    if (url === '/api/sessions/s2/recoveries') return Response.json([]);
+    throw new Error(url);
+  };
+  const page = state().turnPage('older');
+  await state().switchSession(second.id);
+  pending.resolve(Response.json({sessionId: session.id, messages: [], history}));
+  await page;
+  assert.equal(pageCalls, 1);
+  assert.equal(state().activeSession.id, second.id);
+  assert.deepEqual(state().messages, messages);
+  assert.equal(state().history, undefined);
 });

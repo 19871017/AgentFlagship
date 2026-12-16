@@ -353,10 +353,35 @@ export interface ThreadNode {
   updatedAt: number;
 }
 
-/**
- * 单个会话的完整聚合详情
- */
+/** A bounded main-timeline window. ids are chronological, excluding extra pinned cards. */
+export interface TimelinePage {
+  ids: string[];
+  start: number;
+  total: number;
+  versions: Record<string, string>;
+}
+
+export interface TimelineSnapshot {
+  sessionId: string;
+  messages: ChatMessage[];
+  history: TimelinePage;
+}
+
+export interface TimelineResume {
+  end?: string;
+  known: Record<string, string>;
+}
+
+export const TIMELINE_SIZE = 100;
+
+export function isTimelineNoise(content: string): boolean {
+  return content.includes('未通过质检') || /触发第\s*\d+\s*次返工/.test(content);
+}
+
+/** Session aggregate; legacy clients still receive the unpaged timeline. */
 export interface SessionDetail {
+  /** Present only when the client opted into windowed history. */
+  history?: TimelinePage;
   /** 会话摘要 */
   session: SessionSummary;
   /** 会话消息时间轴 */
@@ -399,7 +424,7 @@ export interface BootstrapPayload {
  * 服务端推送至前端的 WebSocket 事件联合类型
  */
 export type WsServerEvent =
-  | { type: 'SESSION_RESUMED'; sessionId: string; detail: SessionDetail | null }
+  | { type: 'SESSION_RESUMED'; sessionId: string; detail: SessionDetail | null; order?: string[] }
   | { type: 'THREAD_HANDOFF'; sessionId: string; runId: string; fromThreadId: string; toThreadId: string; timestamp: number }
   | { type: 'BATCH_REVIEW_UPDATED'; sessionId: string; runId: string; status: 'REVIEWING' | 'PASSED' | 'FAILED' | 'NEEDS_REWORK'; reason?: string; timestamp: number }
   | { type: 'SESSION_UPDATED'; session: SessionSummary }
@@ -434,7 +459,7 @@ export type WsServerEvent =
  * 前端发送至服务端的 WebSocket 指令联合类型
  */
 export type WsClientEvent =
-  | { type: 'SUBSCRIBE_SESSION'; sessionId: string; resume?: boolean }
+  | { type: 'SUBSCRIBE_SESSION'; sessionId: string; resume?: boolean; timeline?: TimelineResume }
   | { type: 'PTY_INPUT'; threadId: string; data: string }
   | { type: 'PTY_RESIZE'; threadId: string; cols: number; rows: number };
 

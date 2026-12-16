@@ -28,6 +28,7 @@ import type {
   ScanAgentsResponse,
   SendMessageRequest,
   SessionDetail,
+  TimelineSnapshot,
   SessionSummary,
   SetCliModelOverrideRequest,
   SimulateRoutingRequest,
@@ -131,7 +132,7 @@ function unwrapSessionDetail(payload: unknown): SessionDetail | null {
 export const apiClient = {
   /** 获取启动初始化全量数据（历史会话、活跃会话、智能体、CLI 商店、Skill、Provider、记忆） */
   bootstrap(): Promise<BootstrapPayload> {
-    return requestJson<BootstrapPayload>('/api/bootstrap');
+    return requestJson<BootstrapPayload>('/api/bootstrap?timeline=1', { cache: 'no-store' });
   },
 
   /** 触发本机 CLI 重新扫描 */
@@ -165,7 +166,7 @@ export const apiClient = {
   ): Promise<SessionDetail | { session: SessionSummary }> {
     const res = await requestJson<
       SessionDetail | { session: SessionDetail | SessionSummary }
-    >('/api/sessions', {
+    >('/api/sessions?timeline=1', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -177,13 +178,24 @@ export const apiClient = {
   /** 获取单个会话完整详情（含消息、线程与工作区记忆） */
   async getSession(sessionId: string): Promise<SessionDetail> {
     const res = await requestJson<SessionDetail | { session: SessionDetail }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}`,
+      '/api/sessions/' + encodeURIComponent(sessionId) + '?timeline=1', { cache: 'no-store' },
     );
     const detail = unwrapSessionDetail(res);
     if (!detail) {
       throw new Error('会话详情响应格式异常');
     }
     return detail;
+  },
+
+  timeline(sessionId: string, cursor: {before?: string; after?: string}): Promise<TimelineSnapshot> {
+    const query = new URLSearchParams();
+    if (cursor.before) query.set('before', cursor.before);
+    if (cursor.after) query.set('after', cursor.after);
+    return requestJson('/api/sessions/' + encodeURIComponent(sessionId) + '/timeline?' + query, { cache: 'no-store' });
+  },
+
+  originalInstruction(sessionId: string, runId: string): Promise<{text: string | null}> {
+    return requestJson('/api/sessions/' + encodeURIComponent(sessionId) + '/original-instruction?runId=' + encodeURIComponent(runId), { cache: 'no-store' });
   },
 
   listRecoveries(sessionId: string): Promise<RecoveryPreview[] | {recoveries:RecoveryPreview[]; deliveries:DeliveryReceipt[]}> {

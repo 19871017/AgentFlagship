@@ -51,8 +51,11 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             page.set_default_timeout(15000)
             page.on('pageerror', lambda e: errors.append(str(e)))
             page.route('**/*', lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
-            page.add_init_script('''window.links=[];
-              window.WebSocket=class extends WebSocket{constructor(...a){super(...a);window.links.push(this)}};
+            page.add_init_script('''window.links=[];window.resumes=[];
+              window.WebSocket=class extends WebSocket{constructor(...a){super(...a);window.links.splice(0,window.links.length,this);
+                this.addEventListener('message',e=>{const frame=JSON.parse(e.data);
+                  if(frame.type==='SESSION_RESUMED')window.resumes.push({bytes:new Blob([e.data]).size,
+                  bodies:frame.detail.messages.length, ordered:frame.order?.length});});}};
               const watcher=new MutationObserver(()=>{
                 if(document.body?.textContent.includes('HISTORY-5000')){
                   window.lastAt=performance.now();watcher.disconnect();
@@ -83,6 +86,19 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         if baseline:
             unique('HISTORY-1')
         else:
+            legacy = page.request.get(url+'api/bootstrap')
+            compact = page.request.get(url+'api/bootstrap?timeline=1')
+            full = legacy.json()['activeSession']['messages']
+            active = compact.json()['activeSession']
+            assert len(full) == 5001 and len(active['messages']) == 101
+            assert len(active['history']['ids']) == 100 and active['history']['total'] == len(full)
+            data['bootstrapBytes'] = dict(legacy=len(legacy.body()), windowed=len(compact.body()))
+            print('BOOTSTRAP_BYTES', data['bootstrapBytes'], flush=True)
+            assert len(compact.body()) < len(legacy.body()) // 3
+            sid = active['session']['id']
+            endpoint = url+'api/sessions/'+sid+'/timeline'
+            assert page.request.get(endpoint+'?before=x&after=y').status == 400
+            assert page.request.get(endpoint+'?before=missing').status == 409
             assert start['elements'] < 2000
             unique('HISTORY-4901')
             unique('HISTORY-4900', 0)
@@ -130,6 +146,10 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                     assert sample['elements'] < 2000
                     data['checks'].append(sample)
                     print(sample, flush=True)
+            frames = page.evaluate('window.resumes')
+            assert len(frames) == n and all(x['bodies'] == 0 and x['ordered'] == 101 for x in frames), frames[-2:]
+            data['resumeBytes'] = dict(min=min(x['bytes'] for x in frames), max=max(x['bytes'] for x in frames))
+            print('OLD_PAGE_RESUMES', n, 'unchanged bodies: 0', data['resumeBytes'], flush=True)
             stored = page.request.get(url+'api/bootstrap').json()['activeSession']['messages']
             names = [m['content'] for m in stored if m['content'].startswith('REJOIN-')]
             assert names == ['REJOIN-'+str(i) for i in range(1, n+1)]

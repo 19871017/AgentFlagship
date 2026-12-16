@@ -1,3 +1,4 @@
+import { carryStreams, liveWindow, restoreWindow, viewingPast } from '../utils/timeline';
 import { recordFlowEvent, type FlowEvent } from '../utils/flowEvents';
 import { create } from 'zustand';
 import {
@@ -253,6 +254,7 @@ let wsReconnectTimer: number | null = null;
 let wsHeartbeatTimer: number | null = null;
 let wsAttempt = 0;
 let sessionRequest = 0;
+let pageRequest = 0;
 
 /** 选取最活跃的线程作为默认聚焦对象 */
 function pickMostActiveThread(threads: ThreadNode[]): string | null {
@@ -291,6 +293,8 @@ export interface OfficeStoreState extends RecoverySlice {
   activeSession: SessionSummary | null;
   sessions: SessionSummary[];
   messages: ChatMessage[];
+  history?: SessionDetail['history'];
+  turnPage: (direction: 'older' | 'newer' | 'latest') => Promise<void>;
   flowEvents: FlowEvent[];
   threads: ThreadNode[];
   agents: AgentInfo[];
@@ -453,6 +457,7 @@ function applySessionDetail(
 ): {
   activeSession: SessionSummary;
   messages: ChatMessage[];
+  history?: SessionDetail['history'];
   threads: ThreadNode[];
   memories: ProjectMemory[];
   selectedThreadId: string | null;
@@ -462,6 +467,7 @@ function applySessionDetail(
   return {
     activeSession: detail.session,
     messages: detail.messages,
+    history: detail.history,
     threads: detail.threads,
     memories: detail.memories,
     selectedThreadId: pickMostActiveThread(detail.threads),
@@ -603,7 +609,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       set({ wsStatus: 'connected' });
       const activeId = get().activeSession?.id;
       if (activeId) {
-        ws.send(JSON.stringify({ type: 'SUBSCRIBE_SESSION', sessionId: activeId, resume }));
+        const history = get().history;
+        const timeline = resume && history ? {
+          end: viewingPast(history) ? history.ids.at(-1) : undefined,
+          known: history.versions,
+        } : undefined;
+        ws.send(JSON.stringify({ type: 'SUBSCRIBE_SESSION', sessionId: activeId, resume, timeline }));
         void get().refreshRecoveries();
       }
       if (wsHeartbeatTimer !== null) {
@@ -683,6 +694,14 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           set({errorBanner:'重连后找不到原会话，请切换会话。'});
           break;
         }
+        if (event.order && detail.history) {
+          const restored = restoreWindow(state.messages, detail.messages, event.order);
+          if (!restored) {
+            void state.turnPage('latest');
+            break;
+          }
+          detail.messages = restored;
+        }
         const keepFocus = detail.threads.some(t=>t.id===state.selectedThreadId);
         const changed = detail.session.workspacePath !== state.workspacePath;
         if (changed) state.resetRecoveries();
@@ -718,7 +737,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       case 'MESSAGE_ADDED': {
         if (event.message.sessionId !== state.activeSession?.id) break;
         if (state.messages.some((m) => m.id === event.message.id)) break;
-        set({ messages: [...state.messages, event.message] });
+        set(liveWindow(state, event.message, true));
         state.scheduleRecoveryRefresh();
         break;
       }
@@ -729,10 +748,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
           ...event.message,
           streaming: Boolean(event.message.streaming),
         };
-        const exists = state.messages.some((m) => m.id === incomingMsg.id);
-        const messages = exists
-          ? state.messages.map((m) => (m.id === incomingMsg.id ? incomingMsg : m))
-          : [...state.messages, incomingMsg];
+        const windowPatch = liveWindow(state, incomingMsg, false);
         const endedSupervisorStream =
           state.supervisorStreaming &&
           !incomingMsg.streaming &&
@@ -740,7 +756,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
             incomingMsg.type === 'PLAN_APPROVAL_CARD' ||
             incomingMsg.type === 'SUPERVISOR_PLAN');
         set({
-          messages,
+          ...windowPatch,
           ...(endedSupervisorStream ? { supervisorStreaming: false } : {}),
         });
         break;
@@ -754,13 +770,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
         const nextContent =
           event.content !== undefined ? event.content : `${prev.content}${event.delta}`;
         if (nextContent === prev.content && prev.streaming) break;
-        const messages = state.messages.slice();
-        messages[idx] = {
-          ...prev,
-          content: nextContent,
-          streaming: true,
-        };
-        set({ messages });
+        set(liveWindow(state, { ...prev, content: nextContent, streaming: true }, false));
         break;
       }
 
@@ -1200,6 +1210,34 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     } catch (err) {
       if (request !== sessionRequest) return;
       set({ errorBanner: err instanceof Error ? err.message : '新建会话失败' });
+    }
+  },
+
+  turnPage: async direction => {
+    const { history, activeSession } = get();
+    if (!history || !activeSession) return;
+    const id = activeSession.id;
+    const request = ++pageRequest;
+    const epoch = sessionRequest;
+    const cursor = direction === 'older' ? { before: history.ids[0] }
+      : direction === 'newer' ? { after: history.ids.at(-1) } : {};
+    const current = () => request === pageRequest && epoch === sessionRequest && get().activeSession?.id === id;
+    try {
+      // Never overwrite a more recent live change with a late HTTP response.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const before = get().messages;
+        const meta = get().history;
+        const snapshot = await apiClient.timeline(id, cursor);
+        if (!current() || snapshot.sessionId !== id) return;
+        // Streaming tokens alone don't invalidate a page; carry the latest chunks across.
+        if (get().messages !== before && get().messages.some((m, i) => m !== before[i] && !m.streaming)) continue;
+        if (meta?.total !== get().history?.total || before.length !== get().messages.length) continue;
+        set(carryStreams(get().messages, snapshot.messages, snapshot.history));
+        return;
+      }
+      throw new Error('消息正在更新，请再试一次');
+    } catch (err) {
+      if (current()) set({ errorBanner: err instanceof Error ? err.message : '历史分页失败' });
     }
   },
 

@@ -22,12 +22,23 @@ const copy: Record<DeliveryReason, [string,string]> = {
   CANCELLED: ['本轮已结束','保留原有记录，不再自动接续。'],
 };
 
-export function replanFromRun(runId?: string, fallback = '') {
+export async function replanFromRun(runId?: string, fallback = '') {
   const state = useOfficeStore.getState();
   const plan = runId ? state.messages.find(m => m.planPayload?.runId === runId)?.planPayload : undefined;
   const original = plan?.originMessageId && state.messages.find(m =>
     m.type === 'USER_TEXT' && m.id === plan.originMessageId)?.content;
-  const text = original || plan?.originalGoal || fallback || plan?.planMarkdown;
+  let archived: string | null = null;
+  if (!original && runId && state.history && state.activeSession) {
+    try {
+      archived = (await apiClient.originalInstruction(state.activeSession.id, runId)).text;
+    } catch {
+      if (useOfficeStore.getState().activeSession?.id === state.activeSession.id)
+        useOfficeStore.setState({ errorBanner: '暂时无法读取原指令，请重试。' });
+      return;
+    }
+    if (useOfficeStore.getState().activeSession?.id !== state.activeSession.id) return;
+  }
+  const text = original || archived || plan?.originalGoal || fallback || plan?.planMarkdown;
   state.closeStageFloat();
   state.setInspectorOpen(false);
   state.setHistoryDrawerOpen(false);

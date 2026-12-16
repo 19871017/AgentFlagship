@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { getDatabaseSchemaVersion } from './database.js';
 import { projectDelivery } from '../supervisor/delivery.js';
@@ -35,6 +35,9 @@ import {
   type RecoveryRequest,
   type RouteStage,
   type SessionDetail,
+  type TimelineSnapshot,
+  TIMELINE_SIZE,
+  isTimelineNoise,
   type SessionSummary,
   type ThreadNode,
   type ThreadStatus,
@@ -264,8 +267,12 @@ function approvalWorkspace(workspaceKey: string): Pick<ManagedRunSnapshot, 'work
 }
 
 /** 基于 SQLite 的完整持久化仓库 */
+export type TimelineCursor = { before?: string; after?: string; end?: string };
+
 export class KernelRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync) {
+    db.function('af_timeline_noise', { deterministic: true }, text => Number(isTimelineNoise(asString(text))));
+  }
 
   private inRunTransaction = false;
 
@@ -433,11 +440,65 @@ export class KernelRepository {
     );
   }
 
-  getSessionDetail(sessionId: string): SessionDetail | null {
+  /** Indexed (timestamp, rowid) seek; public cursors are message IDs scoped to one session. */
+  timeline(sessionId: string, cursor: TimelineCursor = {}): TimelineSnapshot | null {
+    if (!this.getSessionById(sessionId)) return null;
+    const { before, after, end } = cursor;
+    const key = before ?? after ?? end;
+    const anchor = key === undefined ? null : this.db.prepare(
+      'SELECT timestamp, rowid AS pos FROM messages WHERE session_id=? AND id=?'
+    ).get(sessionId, key);
+    // A deleted anchor on reconnect means a fresh tail. Explicit page requests report stale cursors.
+    if (!anchor && (before !== undefined || after !== undefined)) return null;
+    const scope = "session_id=? AND type != 'THREAD_CARD' AND CASE WHEN type='SYSTEM_EVENT' THEN NOT af_timeline_noise(content) ELSE 1 END";
+    const comparison = before !== undefined ? '<' : after !== undefined ? '>' : '<=';
+    const seek = anchor ? ' AND (timestamp,rowid) ' + comparison + ' (?,?)' : '';
+    const args = anchor ? [sessionId, anchor.timestamp, anchor.pos] : [sessionId];
+    const direction = after ? ' ASC' : ' DESC';
+    const rows = this.db.prepare('SELECT rowid AS pos,* FROM messages WHERE ' + scope + seek +
+      ' ORDER BY timestamp' + direction + ', rowid' + direction + ' LIMIT ?').all(...args, TIMELINE_SIZE) as DbRow[];
+    if (anchor && !rows.length) return end ? this.timeline(sessionId) : null;
+    if (!after) rows.reverse();
+    const total = Number(this.db.prepare('SELECT count(*) AS n FROM messages WHERE ' + scope).get(sessionId)!.n);
+    const start = !anchor ? Math.max(0, total - rows.length) : Number(this.db.prepare(
+      'SELECT count(*) AS n FROM messages WHERE ' + scope + ' AND (timestamp,rowid) < (?,?)'
+    ).get(sessionId, rows[0].timestamp, rows[0].pos)!.n);
+    // At the live edge always return the last full window, even after a partial newer page.
+    if (after && rows.length < TIMELINE_SIZE) return this.timeline(sessionId);
+    const ids = rows.map(r => asString(r.id));
+    if (total > rows.length) {
+      const extra = this.db.prepare("SELECT rowid AS pos,* FROM messages WHERE session_id=? AND " +
+        "type IN ('SUPERVISOR_PLAN','PLAN_APPROVAL_CARD') AND " +
+        "CASE WHEN json_valid(plan_payload_json) THEN json_extract(plan_payload_json,'$.status')='PENDING' " +
+        "ELSE type='SUPERVISOR_PLAN' END").all(sessionId) as DbRow[];
+      const present = new Set(ids);
+      rows.push(...extra.filter(r => !present.has(asString(r.id))));
+      rows.sort((a,b) => asNumber(a.timestamp)-asNumber(b.timestamp) || asNumber(a.pos)-asNumber(b.pos));
+    }
+    const messages = rows.map(row => this.mapMessageRow(row));
+    const versions = Object.fromEntries(messages.map(message => [message.id,
+      createHash('sha256').update(JSON.stringify(message)).digest('base64url').slice(0, 22)]));
+    return { sessionId, messages, history: { ids, start, total, versions } };
+  }
+
+  originalInstruction(sessionId: string, runId: string): string | null {
+    const row = this.db.prepare("SELECT * FROM messages WHERE session_id=? AND " +
+      "CASE WHEN json_valid(plan_payload_json) THEN json_extract(plan_payload_json,'$.runId')=? ELSE 0 END " +
+      'ORDER BY timestamp,rowid LIMIT 1').get(sessionId, runId);
+    if (!row) return null;
+    const plan = this.mapMessageRow(row).planPayload;
+    const original = plan?.originMessageId ? this.getMessageById(plan.originMessageId) : null;
+    return original?.sessionId === sessionId && original.type === 'USER_TEXT'
+      ? original.content : plan?.originalGoal ?? null;
+  }
+
+  getSessionDetail(sessionId: string, cursor?: TimelineCursor): SessionDetail | null {
     const session = this.getSessionById(sessionId);
     if (!session) return null;
 
-    const messages = this.listMessagesBySession(sessionId);
+    const page = cursor && this.timeline(sessionId, cursor);
+    if (cursor && !page) return null;
+    const messages = page ? page.messages : this.listMessagesBySession(sessionId);
     // 重启后没有内存中的 threadRunIdMap。仅修正展示层，不改写旧线程及日志。
     const byThread = new Map<string,ManagedRunSnapshot>();
     for (const run of this.listManagedRuns(sessionId)) {
@@ -459,6 +520,7 @@ export class KernelRepository {
     return {
       session,
       messages,
+      ...(page ? { history: page.history } : {}),
       threads,
       memories,
     };
