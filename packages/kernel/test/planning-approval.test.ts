@@ -375,3 +375,23 @@ test('停止规划中止 API，即使适配器无响应也不启动 CLI 或派�
   assert.equal(planMessages().length, 0);
   assert.deepEqual(calls, []);
 });
+
+test('characterization: directed messages, skill and attachment never become implicit approval', t => {
+  const {orchestrator: service, session, calls} = fixture(t, true);
+  // The shared fixture clones the worker display name onto the supervisor.
+  service.getAgents = () => [{ ...supervisor, displayName: 'Lead' }, worker];
+  const read = (content: string, attachmentIds?: string[]) => service['parseUserDirective']({
+    sessionId: session.id, content, attachmentIds,
+  }, 'claude');
+  const direct = read('/skill:审查 @Worker 复核接口');
+  assert.equal(direct.explicitSkillName, '审查');
+  assert.equal(direct.targetAgentId, 'worker');
+  assert.equal(direct.cleanContent, '复核接口');
+  assert.equal(read('确认方案').confirmPlan, true);
+  assert.equal(read('确认方案', ['attachment']).confirmPlan, false);
+  assert.equal(read('@worker 确认方案').confirmPlan, false);
+  const plan = read('/plan @worker 修复接口');
+  assert.equal(plan.planOnly, true);
+  assert.equal(plan.targetAgentId, undefined);
+  assert.deepEqual(calls, []);
+});

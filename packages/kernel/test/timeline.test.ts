@@ -105,3 +105,27 @@ test('active text streams survive page changes and invalidate stored fingerprint
   assert.deepEqual(carried.history.versions,{});
   assert.deepEqual(carryStreams([active],[],page.history).messages,[active]);
 });
+
+test('characterization: nested rollback preserves outer timeline, cursor and version identity', t => {
+  const {repo, id, add} = fixture(t);
+  const first = add('before');
+  const snapshot = repo.timeline(id)!;
+  repo.atomicRun(() => {
+    add('outer');
+    assert.throws(() => repo.atomicRun(() => {
+      repo.updateMessage(first.id, {content:'hidden edit'});
+      add('hidden insert');
+      throw new Error('rollback inner');
+    }), /rollback inner/);
+    add('after');
+  });
+  const next = repo.timeline(id)!;
+  assert.deepEqual(next.messages.map(m => m.content), ['before','outer','after']);
+  assert.equal(next.history.versions[first.id], snapshot.history.versions[first.id]);
+  assert.deepEqual(repo.timeline(id, {before:next.history.ids[1]})!.history.ids, [first.id]);
+  assert.throws(() => repo.atomicRun(() => {
+    repo.atomicRun(() => { add('inner commit'); });
+    throw new Error('rollback outer');
+  }), /rollback outer/);
+  assert.deepEqual(repo.timeline(id), next);
+});

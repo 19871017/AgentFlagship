@@ -1,8 +1,8 @@
-# AgentFlagship · v1.6.3 桌面版
+# AgentFlagship · v1.6.4 桌面版
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)
 
-[v1.6.3 版本说明](./docs/releases/v1.6.3.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.6.4 版本说明](./docs/releases/v1.6.4.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 [MIT License](./LICENSE) · Copyright (c) 2026 19871017
 
@@ -14,7 +14,7 @@
 
 ## 完整版桌面程序下载
 
-[下载 AgentFlagship-1.6.3-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.3/AgentFlagship-1.6.3-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.3/SHA256SUMS) · [发布清单](./docs/RELEASING.md)
+[下载 AgentFlagship-1.6.4-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.4/AgentFlagship-1.6.4-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.4/SHA256SUMS) · [发布清单](./docs/RELEASING.md)
 
 仅适用于 **macOS Apple Silicon**。把安装包和校验文件放在同一目录，执行 `shasum -a 256 -c SHA256SUMS`。仅在输出文件名和 `OK` 后打开 DMG，将应用拖入「应用程序」。旧版用户请先退出程序并备份数据。发布过程中若链接尚未生效，请以 [最新正式 Release](https://github.com/19871017/agent-office/releases/latest) 的版本为准，不要混用校验文件。
 
