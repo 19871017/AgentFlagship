@@ -2,6 +2,7 @@ import type {
   AgentInfo,
   ApiErrorResponse,
   DeliveryReceipt,
+  ProjectInsights,
   BootstrapPayload,
   CliStoreItem,
   CreateCustomAgentRequest,
@@ -187,6 +188,10 @@ export const apiClient = {
 
   listRecoveries(sessionId: string): Promise<RecoveryPreview[] | {recoveries:RecoveryPreview[]; deliveries:DeliveryReceipt[]}> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries`, { cache: 'no-store', headers:{'X-Delivery-View':'1'} });
+  },
+
+  projectInsights(sessionId: string, signal: AbortSignal): Promise<ProjectInsights> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/project-insights`, { cache: 'no-store', signal });
   },
 
   pendingDeliveries(): Promise<DeliveryReceipt[]> {

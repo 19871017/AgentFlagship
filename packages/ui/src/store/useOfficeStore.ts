@@ -93,6 +93,7 @@ export type SettingsTab =
   | 'relays'
   | 'routing'
   | 'dispatch'
+  | 'insights'
   | 'bench'
   | 'skills'
   | 'cli'

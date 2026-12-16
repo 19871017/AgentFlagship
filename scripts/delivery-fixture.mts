@@ -21,7 +21,23 @@ const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),d
 process.on('SIGTERM',async()=>{await kernel.close();process.exit(0);});
 const { repo } = kernel;
 const session = repo.listSessions()[0];
-if(scenario==='ADVICE'){
+if(scenario==='INSIGHTS'){
+  const input='a'.repeat(40), after='b'.repeat(40);
+  for(let i=0;i<6;i++){
+    const team=i%2===1, start=100000*i+1;
+    const tasks=(['implement','docs'] as const).map((role,j)=>({role,id:role,agentId:team&&j?'gemini':'codex',
+      title:'DO_NOT_EXPORT',executionSpec:'private-spec',targetFiles:[]}));
+    const attempts=tasks.map(({id,agentId},j)=>({id,taskId:id,threadId:id,agentId,input,after,path:workspace,
+      branch:'private-branch',dependencies:{},startedAt:start+(team?0:j*30000),exitedAt:start+(team?40000:30000+j*30000),
+      exitCode:0,receipt:'PASSED'}));
+    if(i===2)attempts.unshift({...attempts[0],id:'old',startedAt:start-10000,exitedAt:start-1,receipt:'NEEDS_REWORK'});
+    repo.saveManagedRun('private-'+i,{sessionId:session.id,workspace,workspaceKey:workspace,threadIds:['implement','docs'],
+      goal:'private-goal',tasks,attempts,taskThreads:{implement:'implement',docs:'docs'},settled:true,
+      phase:i===2?'NEEDS_REWORK':i===5?'REVIEWED':'PUBLISHED',originalSha:input,candidateSha:after,publishIntent:after,
+      policy:{approvedVerificationChecksByWorkspace:{[workspace]:['test']}},
+      review:{sha:after,checks:['test'],passed:i!==2,reasons:['private-note']}});
+  }
+} else if(scenario==='ADVICE'){
   repo.persistPlanMessage({sessionId:session.id,supervisorId:session.supervisorAgentId,supervisorName:'主控',
     plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
