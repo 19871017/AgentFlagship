@@ -1,3 +1,9 @@
+import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
+import type { ManagedRunSnapshot } from '../db/repository.js';
+import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
+import { affectedTasks, explainAdjustment } from './run-adjustment.js';
+import { hasReview } from './delivery.js';
+import type { RunAttempt, RunEvidence } from './run-evidence.js';
 import { tmpdir } from 'node:os';
 import { claudePlanningModel, readClaudePlanningResult } from './claude-planning.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -119,6 +125,9 @@ interface ThreadRuntimeState {
   paused: boolean;
   startedAt: number;
   exitCode: number | null;
+  onClosed?: (code: number) => void;
+  awaitingExit?: boolean;
+  closed?: Promise<void>;
   logBuffer: string;
   assistantOutput: string;
 }
@@ -153,9 +162,11 @@ interface ManagedRun {
   controller: AbortController;
   integration?: RunIntegration;
   allowAutoPublish: boolean;
+  evidence: Partial<RunEvidence> & { attempts: RunAttempt[] };
 }
 
 interface DispatchPlanOptions {
+  recovery?: RecoveryInspection;
   attachments?: Attachment[];
   runId?: string;
   allowAutoPublish?: boolean;
@@ -2403,6 +2414,208 @@ export class Orchestrator implements SupervisorToolHandlers {
     this.broadcastAgentsUpdated(sessionId);
   }
 
+  private recoveryAgents(supervisor: string): AgentInfo[] {
+    const exhausted = this.getActiveExhaustedKeys();
+    return this.getAgents(supervisor).map(agent => {
+      const key = `${agent.kind}:${agent.id}:${agent.quota?.modelId ?? agent.modelId}`;
+      if (exhausted.has(key)) return { ...agent, installed: false };
+      if (this.executionSlots.isBusy(agent.id, agent.providerId)) return { ...agent, status: 'RUNNING' as const };
+      return agent;
+    });
+  }
+
+  private recoveryVisible(run: ManagedRunSnapshot): boolean {
+    if (run.cancelled || !run.runId) return false;
+    const live = this.runBatches.get(run.runId)?.managed;
+    switch (run.phase) {
+      case 'RUNNING': return !!live && !live.finalizing && !live.cancelled && !run.dismissed;
+      case 'INTERRUPTED': return !live;
+      case 'REVIEWED': return !!run.resumed && (!live || !!run.settled);
+      case 'PUBLISHED': case 'NO_CHANGES': return !live && !run.settled && run.schemaVersion === 1;
+      case 'BLOCKED': case 'NEEDS_REWORK': return !run.dismissed && !!run.review && !run.review.passed;
+      default: return false;
+    }
+  }
+
+  async recoveryPreviews(sessionId: string): Promise<RecoveryPreview[]> {
+    const repo = this.deps.repo;
+    const session = repo.getSessionById(sessionId);
+    if (!session) return [];
+    const recovery = new RunRecovery(repo);
+    const previews: RecoveryPreview[] = [];
+    for (const run of repo.listManagedRuns(sessionId)) {
+      if ((run.workspaceKey ?? run.workspace) !== session.workspacePath || !this.recoveryVisible(run)) continue;
+      const active = run.phase === 'RUNNING';
+      const { preview } = await recovery.inspect(run, this.recoveryAgents(session.supervisorAgentId), active);
+      if (!preview.suggestion && (active || ['BLOCKED','NEEDS_REWORK'].includes(run.phase))) continue;
+      previews.push(preview);
+    }
+    return previews;
+  }
+
+  async confirmRecovery(sessionId: string, runId: string, value: unknown): Promise<{ok:true; duplicate:boolean}> {
+    const request = readRecoveryRequest(value);
+    const repo = this.deps.repo;
+    const duplicate = {ok:true, duplicate:true} as const;
+    if (repo.isRecoveryDuplicate(sessionId, runId, request)) return duplicate;
+    const run = repo.getManagedRun(runId)!;
+    const session = repo.getSessionById(sessionId)!;
+    if (this.shuttingDown || !this.recoveryVisible(run) || run.workspaceKey !== session.workspacePath) {
+      throw new Error('当前会话没有可操作的恢复记录');
+    }
+    const active = run.phase === 'RUNNING';
+    const live = this.runBatches.get(runId)?.managed;
+    const checked = await new RunRecovery(repo).inspect(run, this.recoveryAgents(session.supervisorAgentId), active);
+    const {action, agentId, taskId, expectedSha} = request;
+    const {preview, integration} = checked;
+    if (repo.isRecoveryDuplicate(sessionId, runId, request)) return duplicate;
+    if (!preview.actions.includes(action)) throw new Error(preview.reason);
+    if (action === 'reassign') {
+      if (preview.suggestion?.taskId !== taskId || !preview.suggestion?.alternatives.some(a => a.id === agentId) ||
+          (active && live?.states.get(taskId!) !== 'pending')) throw new Error('该改派不符合当前任务或成员限制');
+      if (active) {
+        if (!live?.integration) throw new Error('候选尚未就绪');
+        await live.integration.assertReady();
+      }
+    }
+    if (action === 'publish' && !hasReview(run)) throw new Error('验收依据不完整，请重新核对');
+    if (action === 'resume' || action === 'publish') await integration?.assertReady();
+    const claimed = repo.atomicRun(() => {
+      if (repo.claimRecovery(sessionId, runId, request) === 'duplicate') return false;
+      if (this.shuttingDown || !this.recoveryVisible(run)) throw new Error('运行状态已变化');
+      if (action !== 'end' && action !== 'dismiss') {
+        assertApproved(repo, run);
+        assertPolicy(repo, run);
+      }
+      if (action === 'reassign') {
+        const selected = this.recoveryAgents(session.supervisorAgentId).find(a => a.id === agentId);
+        if (!selected?.installed || !selected.executablePath || selected.status !== 'IDLE' || selected.kind !== 'cli' ||
+            (active && live?.states.get(taskId!) !== 'pending')) throw new Error('改派成员或任务状态已变化');
+        repo.saveManagedRun(runId, {...run, lockedAgentIds:{...run.lockedAgentIds, [taskId!]:agentId!}});
+      } else if (action === 'end') {
+        repo.saveManagedRun(runId, {...run, cancelled:true, phase:'ENDED', summary:'已结束，保留原现场'});
+      } else if (action === 'dismiss') {
+        repo.saveManagedRun(runId, {...run, dismissed:true});
+      } else if (action === 'publish') {
+        repo.saveManagedRun(runId, {...run, phase:'PUBLISHING', publishIntent:expectedSha, feedbackId:'', settled:false});
+      } else {
+        repo.saveManagedRun(runId, {...run, phase:'PREPARING', resumed:true, settled:false, feedbackId:'', publishIntent:''});
+      }
+      return true;
+    });
+    if (!claimed) return duplicate;
+    if (action === 'dismiss' && live) live.evidence.dismissed = true;
+    if (action === 'reassign' && live) {
+      live.locks.set(taskId!, agentId!);
+      this.scheduleManagedRuns();
+    }
+    if (action === 'resume') {
+      const {tasks, attachments} = assertApproved(repo, run);
+      await this.dispatchProposedTasks(sessionId, tasks, run.goal, undefined, {
+        runId, attachments, lockedAgentIds:run.lockedAgentIds, disablePrerequisites:run.disablePrerequisites,
+        recovery:checked, allowAutoPublish:false,
+      });
+    }
+    if (action === 'publish') {
+      const result = await integration!.publish(expectedSha);
+      if (!result.merged) {
+        repo.saveManagedRun(runId, {...run, phase:'REVIEWED', publishIntent:expectedSha, settled:true});
+        throw new Error(result.note ?? '未合入，请重新核对目标工作区');
+      }
+      repo.saveManagedRun(runId, {...repo.getManagedRun(runId)!, phase:'PUBLISHED'});
+      await this.settleRecoveredRun(repo.getManagedRun(runId)!, '主控验收通过，已确认合入目标工作区。');
+      await integration!.close().catch(error => appendKernelLog('WARN','REVIEW','候选工作树未清理',error));
+    }
+    const updated = repo.getSessionById(sessionId);
+    if (updated) this.emit({type:'SESSION_UPDATED', session:updated});
+    return {ok:true, duplicate:false};
+  }
+
+  /** 独立于 publish 的只读 Git 操作。客户端不能指定路径或替换审批依据。 */
+  async checkDelivery(sessionId: string, runId: string, input: unknown) {
+    const {repo} = this.deps;
+    if (!input || typeof input !== 'object' || !('revision' in input) || !('candidate' in input) ||
+        Object.keys(input).length !== 2) throw new Error('核对参数不完整');
+    const run = repo.getManagedRun(runId);
+    if (!run || run.sessionId !== sessionId || run.candidateSha !== input.candidate || run.cancelled || this.shuttingDown)
+      throw new Error('候选已变化，请刷新');
+    if (run.phase === 'PUBLISHED' && run.settled && run.publishIntent === run.candidateSha && hasReview(run))
+      return {ok:true, duplicate:true};
+    if (run.revision !== input.revision || !(run.phase === 'REVIEWED' ||
+        (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING'))) throw new Error('状态已变化，请刷新');
+    await verifyLanded(repo,run);
+    const settled = await this.settleRecoveredRun(run, '已核对：目标分支与验收提交完全一致，未执行合入或发布。');
+    const latest = repo.getManagedRun(runId);
+    if (latest?.phase !== 'PUBLISHED' || latest.candidateSha !== run.candidateSha) throw new Error('核对期间状态变化，请刷新');
+    return {ok:true, duplicate:!settled};
+  }
+
+  private async settleRecoveredRun(run: ManagedRunSnapshot, content: string): Promise<boolean> {
+    const repo = this.deps.repo;
+    const runId = run.runId!;
+    const sessionId = run.sessionId;
+    const phase = run.phase === 'NO_CHANGES' ? 'NO_CHANGES' : 'PUBLISHED';
+    const recorded = repo.atomicRun(() => {
+      const current = repo.getManagedRun(runId);
+      if (!current || this.shuttingDown || current.cancelled || (current.settled && current.phase !== 'REVIEWED') ||
+          current.revision !== run.revision) return false;
+      assertApproved(repo, current);
+      assertPolicy(repo, current);
+      const message = current.feedbackId && current.phase !== 'REVIEWED' ? undefined : repo.addMessage({sessionId, senderId:'system', senderName:'恢复检查',
+        type:'EXECUTION_FEEDBACK', content, attachments:[], linkedThreadId:current.threadIds[0]});
+      repo.saveManagedRun(runId, {...current, phase, settled:false, summary:content,
+        ...(phase === 'PUBLISHED' ? {publishIntent:current.candidateSha} : {}),
+        feedbackId:message?.id ?? current.feedbackId});
+      return {message};
+    });
+    if (!recorded) return false;
+    if (recorded.message) this.emit({type:'MESSAGE_ADDED', message:recorded.message});
+    this.recomputeSessionCompletion(sessionId, this.runBatches.get(runId), true);
+    // 重启后没有内存批次，只更新最新任务，不覆盖其他等待中的方案。
+    if (!this.runBatches.has(runId) && repo.getSessionById(sessionId)?.planStatus === 'IDLE' &&
+        repo.listMessagesBySession(sessionId).filter(m => m.planPayload).at(-1)?.planPayload?.runId === runId) {
+      repo.updateSession(sessionId,{planStatus:'COMPLETED', progress:100});
+    }
+    await this.offerNextPlanStage(sessionId, runId, run.candidateSha);
+    const current = repo.getManagedRun(runId);
+    if (current?.phase === phase && !current.cancelled) {
+      repo.saveManagedRun(runId, {...current, settled:true});
+      const updated = repo.getSessionById(sessionId);
+      if (updated) this.emit({type:'SESSION_UPDATED', session:updated});
+    }
+    return true;
+  }
+
+  /** 只核对已落地结果和补齐反馈，不启动执行器或再次合入。 */
+  async reconcileRuns(): Promise<void> {
+    const repo = this.deps.repo;
+    for (const run of repo.listManagedRuns()) {
+      if (run.cancelled || (run.settled && run.phase !== 'REVIEWED') || !run.planId || !run.runId || run.schemaVersion !== 1) continue;
+      try {
+        if (run.phase === 'NO_CHANGES') {
+          const {tasks} = assertApproved(repo,run);
+          if (!run.originalSha || !run.repository || !run.originalBranch || run.candidateSha !== run.originalSha ||
+              tasks.some(task => {
+                const last = run.attempts?.filter(a => a.taskId === task.id).at(-1);
+                return task.role === 'implement' || task.role === 'docs' || !last?.exitedAt || last.invalidated ||
+                  last.threadId !== run.taskThreads?.[task.id] || last.after !== run.originalSha || last.before !== last.after ||
+                  last.input !== last.after || last.exitCode !== 0 || last.receipt !== 'PASSED' ||
+                  repo.getThreadById(last.threadId)?.receipt?.status !== 'PASSED';
+              })) continue;
+          const head = await RunIntegration.checkTarget({workspace:run.workspace, repository:run.repository,
+            originalSha:run.originalSha, originalBranch:run.originalBranch});
+          if (head === run.originalSha) await this.settleRecoveredRun(run,'本轮结果已回传，无代码变更。');
+        } else if (run.phase === 'PUBLISHED' || (run.phase === 'REVIEWED' && !!run.publishIntent) ||
+            (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING')) {
+          await verifyLanded(repo,run);
+          await this.settleRecoveredRun(run, '原目标已包含验收结果，已核对提交并补记。');
+        }
+      } catch (error) {
+        appendKernelLog('WARN','REVIEW','重启核对未完成，保留原现场',error);
+      }
+    }
+  }
+
   private async dispatchProposedTasks(
     sessionId: string, tasks: ProposedTask[], userGoal?: string,
     thinkingAssessment?: ComplexityAssessment, options?: DispatchPlanOptions,
@@ -2423,6 +2636,8 @@ export class Orchestrator implements SupervisorToolHandlers {
       supervisorId: session.supervisorAgentId,
       tasks: sorted, threads: new Map(), states: new Map(), assessments: new Map(), commits: new Map(),
       locks: new Map(Object.entries(options?.lockedAgentIds ?? {})), cancelled: false, finalizing: false,
+      evidence: options?.recovery ? {attempts: snapshot?.attempts ?? [], resumed:true, settled:false,
+        creatingCandidate:false, dismissed:snapshot?.dismissed, publishIntent:'', feedbackId:''} : {attempts:[]},
       controller: new AbortController(), allowAutoPublish: options?.allowAutoPublish ?? true,
     };
     const batch: RunBatchState = {
@@ -2430,31 +2645,49 @@ export class Orchestrator implements SupervisorToolHandlers {
       startedAt: Date.now(), streamTextByThread: new Map(), lastStreamPersistAt: 0, managed: run,
     };
     this.runBatches.set(runId, batch);
-    this.persistManagedRun(batch, 'PREPARING');
+    // 恢复时保留原快照，直到所有线程与映射完整登记后一次性提交。
+    if (!options?.recovery) this.persistManagedRun(batch, 'PREPARING');
     const attachments = options?.attachments ?? this.sessionAttachmentsCache.get(sessionId) ?? [];
     for (const task of sorted) {
       const locked = run.locks.get(task.id);
       const agent = locked ? this.findAgentByIdOrName(locked, run.supervisorId) : undefined;
-      const thread = this.deps.repo.createThread({
-        id: `thr_${randomUUID()}`, sessionId, agentId: locked ?? 'pending', agentName: agent?.displayName ?? (locked || '待调度'),
-        title: task.title, status: 'PENDING', progress: 0, executionSpec: task.executionSpec, targetFiles: task.targetFiles,
-        attachments, latestLine: task.dependsOn?.length ? '等待前置任务交付' : '等待可用工位', logSnapshot: '', attempt: 1, maxAttempts: 3,
+      const row = options?.recovery?.preview.tasks.find(r => r.id === task.id);
+      const priorId = row && snapshot?.taskThreads?.[task.id];
+      const reuse = row?.status === 'reuse';
+      const thread = this.deps.repo.atomicRun(() => {
+        const prior = priorId ? this.deps.repo.getThreadById(priorId) : null;
+        const pending = {status:'PENDING' as const, progress:0, latestLine:task.dependsOn?.length ? '等待前置任务交付' : '等待可用工位'};
+        const thread = reuse && prior ? prior : prior && !row?.attempts && !prior.worktreePath
+          ? this.deps.repo.updateThread(prior.id,pending)!
+          : this.deps.repo.createThread({
+              id: `thr_${randomUUID()}`, sessionId, agentId: locked ?? 'pending', agentName: agent?.displayName ?? (locked || '待调度'),
+              title: task.title, ...pending, executionSpec: task.executionSpec, targetFiles: task.targetFiles,
+              attachments, logSnapshot: '', attempt: (row?.attempts ?? 0)+1, maxAttempts: 3,
+            });
+        run.threads.set(task.id, thread.id);
+        batch.threadIds.push(thread.id);
+        if (!options?.recovery) this.persistManagedRun(batch, 'PREPARING');
+        return thread;
       });
-      run.threads.set(task.id, thread.id);
-      run.states.set(task.id, 'pending');
+      run.states.set(task.id, reuse ? 'done' : 'pending');
+      if (reuse && row.sha) run.commits.set(task.id, row.sha);
       run.assessments.set(task.id, thinkingAssessment && thinkingAssessment.mode !== 'auto' ? thinkingAssessment : assessTaskComplexity({
         text: `${task.title}\n${task.executionSpec}`, targetFilesCount: task.targetFiles.length, mode: 'auto',
       }));
-      batch.threadIds.push(thread.id);
-      this.persistManagedRun(batch, 'PREPARING');
       this.threadRunIdMap.set(thread.id, runId);
       this.emit({ type: 'THREAD_UPDATED', thread });
     }
     const updated = this.deps.repo.updateSession(sessionId, { planStatus: 'EXECUTING', progress: 0 });
     if (updated) this.emit({ type: 'SESSION_UPDATED', session: updated });
+    run.evidence.creatingCandidate = !options?.recovery?.integration;
     this.persistManagedRun(batch, 'PREPARING');
     try {
-      run.integration = await RunIntegration.open(run.workspace, runId);
+      run.integration = options?.recovery?.integration ?? await RunIntegration.open(run.workspace, runId);
+      run.evidence.creatingCandidate = false;
+      if (snapshot?.originalSha && (run.integration.originalHead !== snapshot.originalSha ||
+          run.integration.originalBranch !== snapshot.originalBranch || run.integration.repository !== snapshot.repository)) {
+        throw new Error('审批后的仓库或基线已变化');
+      }
       const previousSha = this.deps.repo.findMessageByPlanId(sessionId, runId.slice(4))?.planPayload?.previousStageSha;
       if (previousSha && previousSha !== run.integration.originalHead) throw new Error('基线已变化，请重新规划本阶段');
       run.workspace = run.integration.workspace;
@@ -2659,6 +2892,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     const candidate = run.integration;
     const sha = candidate?.sourceRef;
     let phase = 'BLOCKED';
+    run.evidence.blockReason = 'INSUFFICIENT_EVIDENCE';
     let result: string;
     let reviewedBySupervisor = false;
     let reviewStarted = false;
@@ -2676,6 +2910,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         phase = 'INTERRUPTED';
         result = '本轮已取消，未合入任何候选结果。';
       } else if (!candidate || !sha || [...run.states.values()].includes('failed')) {
+        run.evidence.blockReason = 'WORK_INCOMPLETE';
         result = '本轮存在未完成或未交付任务，未合入。';
       } else if (!changed) {
         const requiresCode = run.tasks.some(t => t.role === 'implement' || t.role === 'docs') || shouldSplitVerificationTask(batch.userGoal, [], run.tasks.flatMap(t => t.targetFiles));
@@ -2687,6 +2922,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         const stillApproved = () => approved.every(name => currentChecks().includes(name));
         const callModel = this.getBatchReviewModel(batch, run);
         if (!approved.length || !stillApproved() || !callModel) {
+          run.evidence.blockReason = !approved.length || !stillApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
           result = !approved.length || !stillApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
         } else {
           let diff: { text: string; truncated: boolean };
@@ -2702,6 +2938,9 @@ export class Orchestrator implements SupervisorToolHandlers {
             cwd: candidate.executionPath, candidateSha: sha, trustedBaseSha: candidate.originalHead,
             checks: approved, approvedChecks: approved, timeoutMs: 180_000, signal: run.controller.signal,
           });
+          if (diff.truncated) run.evidence.blockReason = 'INCOMPLETE_DIFF';
+          if (checks.some(c => c.environmentMissing) && !checks.some(c => c.exitCode !== null && c.exitCode !== 0))
+            run.evidence.blockReason = 'MISSING_DEPENDENCY';
           reviewStarted = true;
           reviewEvent('REVIEWING');
           verdict = await reviewRun({
@@ -2710,6 +2949,8 @@ export class Orchestrator implements SupervisorToolHandlers {
             requiredChecks: approved, checks,
             workerSummaries: run.tasks.map(t => ({taskId: t.id, summary: this.deps.repo.getThreadById(run.threads.get(t.id)!)?.receipt?.outputExcerpt?.slice(0, 700) ?? ''})),
           }, { callModel, timeoutMs: 120_000, signal: run.controller.signal });
+          run.evidence.review = {sha, checks: checks.filter(c => c.exitCode === 0).map(c => c.name),
+            passed: verdict.verdict === 'PASS', reasons: verdict.reasons.map(r => r.message.slice(0, 300)).slice(0, 12)};
           reviewedBySupervisor = verdict.verdict === 'PASS';
           reviewEvent(reviewedBySupervisor ? 'PASSED' : verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'FAILED', verdict.reasons[0]?.message.slice(0, 200));
           if (verdict.verdict === 'NEEDS_REWORK' && !run.controller.signal.aborted && this.requeueReviewedTasks(batch, run, verdict.reasons)) return;
@@ -2718,8 +2959,10 @@ export class Orchestrator implements SupervisorToolHandlers {
             phase = 'INTERRUPTED';
             result = '本轮已取消，未合入。';
           } else if (verdict.verdict === 'PASS' && (!stillApproved() || (run.supervisorId === 'claude' && !this.cliReviewAllowed(run)))) {
+            run.evidence.blockReason = 'CHECK_PERMISSION';
             result = '主控验收后验证授权已变更，未合入。';
           } else if (verdict.verdict === 'PASS' && run.allowAutoPublish) {
+            run.evidence.publishIntent = sha;
             this.persistManagedRun(batch, 'PUBLISHING');
             const published = await candidate.publish(sha);
             phase = published.merged ? 'PUBLISHED' : 'REVIEWED';
@@ -2727,11 +2970,12 @@ export class Orchestrator implements SupervisorToolHandlers {
             result = published.merged ? '主控验收通过，已合入目标工作区。' : `主控验收通过，尚未合入。${published.note ?? ''}`;
           } else if (verdict.verdict === 'PASS') {
             phase = 'REVIEWED';
-            result = '主控验收通过；本次派发未授权自动合入。';
+            result = run.evidence.resumed ? '主控验收通过，等待单独确认合入。' : '主控验收通过；本次派发未授权自动合入。';
           } else {
             phase = verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'BLOCKED';
             result = verdict.verdict === 'NEEDS_REWORK' ? '本轮需要返工，候选未合入。' : '证据检查未完成或主控无法确认，候选未合入。';
           }
+          if (run.evidence.blockReason === 'MISSING_DEPENDENCY') result = '候选环境缺少已声明的依赖。保留交付，请准备独立依赖后重新验收，未合入。';
           if (verified) result += `\n\n验证（同一候选提交）：${verified}。`;
           result += `\n\n${reviewedBySupervisor ? '主控逐项验收' : '本轮复核记录'} · \`${sha.slice(0, 12)}\``;
           for (const reason of verdict.reasons) {
@@ -2746,7 +2990,10 @@ export class Orchestrator implements SupervisorToolHandlers {
       result = '候选验收流程中断，未确认合入。';
       appendKernelLog('ERROR', 'REVIEW', '批次收尾失败', err);
     }
-    if (candidate) await candidate.close(keepCandidate).catch(err => {
+    if (this.shuttingDown || !this.deps.repo.getSessionById(batch.sessionId)) return;
+    // 先保存合入结果，最后才允许删除候选。恢复后的验收需另行确认合入。
+    this.persistManagedRun(batch, phase, result);
+    if (candidate && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
       appendKernelLog('WARN', 'REVIEW', '候选工作树未清理', err);
       result += `\n\n候选工作树仍保留：\`${candidate.executionPath}\`。`;
     });
@@ -2758,36 +3005,30 @@ export class Orchestrator implements SupervisorToolHandlers {
       result += '\n\n子任务原文可在任务回执中查看。';
     }
     const success = phase === 'PUBLISHED' || phase === 'NO_CHANGES';
-    for (const thread of threads) {
-      // 子任务 DONE 是回传；验收不通过的批次不能被旧状态视为已完成。
-      if (!success && thread.status === 'DONE') {
-        const updated = this.deps.repo.updateThread(thread.id, {
-          status: 'FAILED', progress: 90, latestLine: phase === 'REVIEWED' ? '验收通过，尚未合入' : '已回传，本轮未通过或待验收',
-        });
-        if (updated) this.emit({type: 'THREAD_UPDATED', thread: updated});
-      }
-    }
+    // DONE 表示成员交付；批次验收和 Git 合入由交接单独立表达。
     batch.feedbackEmitted = true;
-    this.persistManagedRun(batch, phase, result);
-    this.emit({ type: 'MESSAGE_ADDED', message: this.deps.repo.addMessage({
+    const feedback = this.deps.repo.atomicRun(() => {
+      const message = this.deps.repo.addMessage({
       sessionId: batch.sessionId, senderId: reviewedBySupervisor ? run.supervisorId : 'system',
       senderName: reviewedBySupervisor ? this.findAgentByIdOrName(run.supervisorId, run.supervisorId)?.displayName ?? '主控验收' : '本轮证据摘要',
       type: 'EXECUTION_FEEDBACK', content: result, attachments: [], linkedThreadId: batch.threadIds[0],
-    }) });
+      });
+      run.evidence.feedbackId = message.id;
+      this.persistManagedRun(batch, phase, result);
+      return message;
+    });
+    this.emit({ type: 'MESSAGE_ADDED', message: feedback });
     this.recomputeSessionCompletion(batch.sessionId, batch, success);
     if (success && !run.controller.signal.aborted) await this.offerNextPlanStage(batch.sessionId, batch.runId, sha);
+    run.evidence.settled = true;
+    this.persistManagedRun(batch, phase, result);
     this.pruneRuntimeCaches();
   }
 
   private requeueReviewedTasks(batch: RunBatchState, run: ManagedRun, reasons: readonly import('./run-review.js').RunReviewReason[]): boolean {
     const targeted = new Set(reasons.flatMap(reason => reason.taskIds));
     if (!targeted.size) return false; // 无法归因的测试失败交由用户处理，不盲目重跑。
-    const affected = new Set(targeted);
-    while (true) {
-      const before = affected.size;
-      for (const task of run.tasks) if (task.dependsOn?.some(dep => affected.has(dep))) affected.add(task.id);
-      if (affected.size === before) break;
-    }
+    const affected = affectedTasks(run.tasks, targeted);
     const threads = [...affected].map(id => ({ id, thread: this.deps.repo.getThreadById(run.threads.get(id) ?? '') }));
     if (threads.some(({ thread }) => !thread || thread.attempt >= thread.maxAttempts)) return false;
     for (const { id, thread } of threads) {
@@ -2802,6 +3043,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       if (updated) this.emit({ type: 'THREAD_UPDATED', thread: updated });
       run.states.set(id, 'pending');
       run.commits.delete(id);
+      for (const attempt of run.evidence.attempts) if (attempt.taskId === id) attempt.invalidated = true;
     }
     run.finalizing = false;
     this.persistManagedRun(batch, 'RUNNING');
@@ -2815,9 +3057,12 @@ export class Orchestrator implements SupervisorToolHandlers {
     this.deps.repo.saveManagedRun(batch.runId, {
       sessionId: batch.sessionId, workspace: run.workspace, phase,
       threadIds: batch.threadIds, goal: batch.userGoal,
-      candidateBranch: run.integration?.candidateBranch, candidatePath: run.integration?.executionPath,
-      candidateSha: run.integration?.sourceRef,
-      originalSha: run.integration?.originalHead,
+      workspaceKey:run.workspaceKey, supervisorId:run.supervisorId, allowAutoPublish:run.allowAutoPublish,
+      ...run.evidence, taskThreads: Object.fromEntries(run.threads), lockedAgentIds: Object.fromEntries(run.locks),
+      ...(run.integration ? {
+        candidateBranch: run.integration.candidateBranch, candidatePath: run.integration.executionPath,
+        candidateSha: run.integration.sourceRef, originalSha: run.integration.originalHead,
+      } : {}),
       ...(summary ? { summary } : {}),
     });
   }
@@ -2833,6 +3078,8 @@ export class Orchestrator implements SupervisorToolHandlers {
 
     for (const batch of this.runBatches.values()) {
       if (batch.sessionId === sessionId && batch.managed && !batch.feedbackEmitted) {
+        const snapshot = this.deps.repo.getManagedRun(batch.runId);
+        if (snapshot) this.deps.repo.saveManagedRun(batch.runId, {...snapshot, cancelled:true});
         batch.managed.cancelled = true;
         batch.managed.controller.abort();
       }
@@ -2872,6 +3119,7 @@ export class Orchestrator implements SupervisorToolHandlers {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     for (const planner of this.planners.values()) planner.abort();
+    const exits = [...this.activeThreads.values()].flatMap(r => r.closed ? [r.closed] : []);
     for (const batch of this.runBatches.values()) batch.managed?.controller.abort();
     for (const [threadId, runtime] of this.activeThreads.entries()) {
       runtime.abortedByUser = true;
@@ -2881,6 +3129,12 @@ export class Orchestrator implements SupervisorToolHandlers {
       } catch {
         // ignore
       }
+    }
+    // 对正常关闭给出有限的回执窗口。未收到退出事件的实例继续视为未知。
+    if (exits.length) {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.all(exits), new Promise<void>(resolve => { deadline = setTimeout(resolve, 2000); })]);
+      clearTimeout(deadline);
     }
     this.activeThreads.clear();
   }
@@ -2927,6 +3181,10 @@ export class Orchestrator implements SupervisorToolHandlers {
       const batch = this.runBatches.get(this.threadRunIdMap.get(threadId) ?? '');
       const run = batch?.managed;
       const queuedId = run && [...run.threads].find(([, tid]) => tid === threadId)?.[0];
+      if (batch && run && (runtime || (queuedId && run.states.get(queuedId) === 'pending'))) {
+        const snapshot = this.deps.repo.getManagedRun(batch.runId);
+        if (snapshot) this.deps.repo.saveManagedRun(batch.runId, {...snapshot, cancelled:true});
+      }
       if (run && queuedId && run.states.get(queuedId) === 'pending') {
         this.endUnstarted(run, queuedId, '已由用户取消（未开始）');
         this.scheduleManagedRuns();
@@ -3000,6 +3258,10 @@ export class Orchestrator implements SupervisorToolHandlers {
     else managed.run.controller.signal.addEventListener('abort', cancel, { once: true });
 
     try {
+      if (managed.run.evidence.resumed) {
+        await managed.run.integration!.assertReady();
+        assertPolicy(this.deps.repo,this.deps.repo.getManagedRun(this.threadRunIdMap.get(threadId)!)!);
+      }
       // 1. 准备 Git Worktree 隔离目录
       const worktreeCtx = await this.deps.worktreeManager.prepareWorktree(
         workspacePath,
@@ -3040,6 +3302,26 @@ export class Orchestrator implements SupervisorToolHandlers {
           `\x1b[90m尝试轮次: ${thread.attempt}/${thread.maxAttempts}\x1b[0m\r\n\r\n`
       );
 
+      const batch = this.runBatches.get(this.threadRunIdMap.get(threadId) ?? '');
+      if (!batch || !worktreeCtx.branchName) throw new Error('缺少执行批次或工作树');
+      const {run, task, base} = managed;
+      if (run.evidence.attempts.filter(a => a.taskId === task.id).length >= 3) throw new Error('已达尝试上限');
+      const attempt: RunAttempt = {
+        id: randomUUID(), threadId, taskId:task.id, agentId:agent.id, input:base,
+        dependencies:Object.fromEntries((task.dependsOn ?? []).map(id => [id, run.commits.get(id)!])),
+        path:worktreeCtx.executionPath, branch:worktreeCtx.branchName, startedAt:Date.now(),
+      };
+      run.evidence.attempts.push(attempt);
+      this.persistManagedRun(batch, 'RUNNING');
+      let notify!: () => void;
+      runtime.closed = new Promise<void>(resolve => { notify = resolve; });
+      runtime.onClosed = code => {
+        notify();
+        if (attempt.exitedAt) return;
+        attempt.exitedAt = Date.now();
+        attempt.exitCode = code;
+        if (!batch.feedbackEmitted && !run.finalizing) this.persistManagedRun(batch, 'RUNNING');
+      };
       // 2. 纯净模式执行（严禁挂载主控 MCP 工具）
       if (agent.kind === 'api') {
         runtime.exitCode = await this.executeApiWorker(
@@ -3058,6 +3340,9 @@ export class Orchestrator implements SupervisorToolHandlers {
         );
       }
 
+      if (!runtime.awaitingExit) runtime.onClosed(runtime.exitCode);
+      if (this.shuttingDown) return;
+      if (runtime.awaitingExit && !attempt.exitedAt) throw new Error('执行器未确认退出，已保留现场');
       // 3. 进入验收审查
       this.flushThreadLog(threadId);
       const reviewingThread = this.deps.repo.updateThread(threadId, {
@@ -3071,6 +3356,8 @@ export class Orchestrator implements SupervisorToolHandlers {
       }
 
       const receipt = await this.collectExecutionReceipt({ threadId });
+      if (this.shuttingDown) return;
+      attempt.receipt = receipt.status;
       if (receipt.status === 'NEEDS_REWORK' && !runtime.abortedByUser && thread.attempt < thread.maxAttempts) {
         const retry = this.deps.repo.updateThread(threadId, {
           attempt: thread.attempt + 1, status: 'REWORKING', progress: 20,
@@ -3085,10 +3372,15 @@ export class Orchestrator implements SupervisorToolHandlers {
       if (receipt.status === 'PASSED' && !runtime.abortedByUser) {
         const integration = managed.run.integration;
         if (!integration) throw new Error('候选工作树不存在');
-        const staged = await integration.stage(worktreeCtx, managed.base, { writeScope: managed.task.writeScope });
-        managed.run.commits.set(managed.task.id, staged.sha);
-        const batch = this.runBatches.get(this.threadRunIdMap.get(threadId) ?? '');
-        if (batch) this.persistManagedRun(batch, 'RUNNING');
+        await integration.stage(worktreeCtx, base, {writeScope:task.writeScope, onIntegrated:(before,after) => {
+          attempt.before = before;
+          attempt.after = after;
+          run.commits.set(task.id, after);
+          this.deps.repo.atomicRun(() => {
+            this.deps.repo.updateThread(threadId, {receipt, status:'DONE', progress:100, latestLine:receipt.summary});
+            this.persistManagedRun(batch, 'RUNNING');
+          });
+        }});
         await this.deps.worktreeManager.cleanupWorktree(worktreeCtx);
       } else {
         // 终态失败保留工作树便于检查，不能当作交付。
@@ -3799,6 +4091,8 @@ export class Orchestrator implements SupervisorToolHandlers {
       this.flushThreadLog(runtime.threadId);
     };
 
+    if (runtime.abortController.signal.aborted) return 1;
+    runtime.awaitingExit = true;
     const workerTimeoutSec = Math.max(
       0,
       this.deps.repo.getModelRoutingPolicy().workerTimeoutSeconds ?? 600
@@ -3819,7 +4113,8 @@ export class Orchestrator implements SupervisorToolHandlers {
               );
               this.deps.ptyManager.kill(runtime.threadId);
               finalizeCliOutputs();
-              resolve(0);
+              runtime.abortedByUser = true;
+              resolve(1);
             }, workerTimeoutSec * 1000)
           : null;
 
@@ -3955,6 +4250,10 @@ export class Orchestrator implements SupervisorToolHandlers {
               }
             }
           },
+          signal: runtime.abortController.signal,
+          onClosed: code => {
+            try { runtime.onClosed?.(code); } catch (error) { appendKernelLog('WARN', 'DISPATCH', '退出回执未保存', error); }
+          },
           onExit: (code) => {
             if (settled) return;
             settled = true;
@@ -3996,6 +4295,7 @@ export class Orchestrator implements SupervisorToolHandlers {
           settled = true;
           if (timeoutTimer) clearTimeout(timeoutTimer);
           finalizeCliOutputs();
+          runtime.awaitingExit = false;
           const msg = err instanceof Error ? err.message : String(err);
           this.appendThreadLog(runtime.threadId, `\r\n\x1b[31m[启动失败]\x1b[0m ${msg}\r\n`);
           resolve(1);

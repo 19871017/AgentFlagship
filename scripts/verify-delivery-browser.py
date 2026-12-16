@@ -1,0 +1,99 @@
+"""先 pnpm build；使用 Python Playwright 和本机 Chrome 在临时目录验证合成数据。"""
+import os, sys, shutil, json, subprocess, tempfile, socket
+from pathlib import Path
+from playwright.sync_api import sync_playwright, expect
+
+root=Path(__file__).resolve().parents[1]
+out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp())
+out.mkdir(exist_ok=True,parents=True)
+cases=['EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
+
+def verify(browser, case):
+    with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1',0))
+            port=sock.getsockname()[1]
+        env=dict(HOME=temp,TMPDIR=temp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1')
+        proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+            'scripts/delivery-fixture.mts',str(port),case],cwd=root,env=env,stdout=subprocess.PIPE,text=True)
+        url=f'http://127.0.0.1:{port}/'
+        try:
+            assert any(line.startswith('AF_READY') for line in proc.stdout),'fixture did not start'
+            for width in [1280,1440]:
+                page=browser.new_page(viewport={'width':width,'height':860},locale='zh-CN')
+                page.set_default_timeout(6000)
+                issues=[]
+                page.on('pageerror',lambda e:issues.append(str(e)))
+                page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
+                page.goto(url,wait_until='domcontentloaded')
+                page.get_by_text('内核已连接',exact=True).first.wait_for()
+                expect(page.get_by_test_id('footer-agents-popover-trigger')).to_contain_text('0 人可用')
+                assert '运行 1/0' not in page.locator('body').inner_text()
+                if case!='EMPTY':
+                    card=page.locator('[data-reason="'+case+'"]').first
+                    card.wait_for()
+                    expect(card).to_contain_text('已回传')
+                    summary=card.locator('summary')
+                    summary.focus()
+                    page.keyboard.press('Enter')
+                    expect(card.locator('details')).to_have_attribute('open','')
+                    expect(card).to_contain_text('基线')
+                    for btn in card.get_by_role('button').all():
+                        assert btn.evaluate('(el)=>el.scrollWidth<=el.clientWidth && el.getBoundingClientRect().right<=window.innerWidth')
+                    with page.expect_download() as dl:
+                        card.get_by_text('导出接班单').click()
+                    text=dl.value.path().read_text()
+                    assert all(s not in text for s in ['DO_NOT_EXPORT','最后一个名额',temp])
+                    assert json.loads(text)['reason']==case
+                    if case=='INCOMPLETE_DIFF':
+                        draft=page.get_by_placeholder('输入研发指令').first
+                        draft.fill('保留草稿')
+                        card.get_by_text('带回原指令 · 不发送').click()
+                        expect(draft).to_have_value('保留草稿 避免最后一个名额被重复预约')
+                    if case=='AWAITING_MERGE':
+                        page.screenshot(path=str(out/f'receipt-{width}.png'))
+                        card.get_by_text('只核对目标').click()
+                        expect(card.get_by_role('alert')).to_contain_text('草稿')
+                        assert (Path(temp)/'last-seat/notes.txt').read_text()=='draft'
+                        page.get_by_text('等我处理 1 ↗',exact=True).first.click()
+                        page.get_by_text('等我处理 · 1',exact=True).first.wait_for()
+                        page.get_by_label('关闭历史抽屉').wait_for()
+                        page.locator('aside').filter(has_text='等我处理 · 1').get_by_text('验收通过，待合入',exact=True).click()
+                        page.get_by_label('关闭历史抽屉').wait_for(state='detached')
+                        page.get_by_test_id('view-tab-2d').click()
+                        expect(page.get_by_test_id('flow-run-summary')).to_contain_text('验收通过，待合入')
+                        page.locator('summary').filter(has_text='交付回执').first.click()
+                        expect(page.locator('[data-reason="AWAITING_MERGE"]:visible')).to_have_count(2)
+                        page.locator('summary').filter(has_text='交付回执').first.click()
+                assert not issues,issues
+                page.wait_for_timeout(650)  # 等待布局过渡和拓扑 fitView，断言不依赖定时
+                page.screenshot(path=str(out/f'{case}-{width}.png'))
+                print('PASS',case,width,flush=True)
+                if case=='AWAITING_MERGE' and width==1440:
+                    workspace=Path(temp)/'last-seat'
+                    (workspace/'notes.txt').rename(Path(temp)/'my-draft')
+                    subprocess.run(['git','merge','--ff-only','agentoffice/run-demo'],cwd=workspace,env=env,check=True)
+                    page.reload()
+                    page.get_by_text('只核对目标',exact=True).first.click()
+                    page.locator('[data-reason="MERGED"]').first.wait_for()
+                    payload=page.request.get(url+'api/bootstrap').json()
+                    cards=[m for m in payload['activeSession']['messages'] if (m.get('planPayload') or {}).get('previousPlanId')=='plan_demo']
+                    assert len(cards)==1 and cards[0]['planPayload']['status']=='PENDING'
+                    print('PASS browser POST → exact manual merge → single pending card')
+                page.close()
+        except Exception:
+            if 'page' in locals():
+                print(page.locator('body').inner_text()[-550:],issues,flush=True)
+                page.screenshot(path=str(out/'failed.png'))
+            raise
+        finally:
+            if proc.poll() is None: proc.terminate()
+            try:proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:proc.kill();proc.wait()
+
+with sync_playwright() as api:
+    browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
+    try:
+        for case in cases: verify(browser,case)
+    finally:
+        browser.close()

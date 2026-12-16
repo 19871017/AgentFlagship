@@ -1,0 +1,55 @@
+// 只对临时 Git 项目和内存库运行；不探测机器上的成员，不调用真实 CLI。
+import { resolve, join } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { startKernelServer } from '../packages/kernel/src/server.ts';
+import { CliScanner } from '../packages/kernel/src/scanner/cli-scanner.ts';
+import { homedir } from 'node:os';
+
+const [, , port, scenario] = process.argv;
+if (!/^af-browser-/.test(homedir().split('/').at(-1)!) || !port) throw new Error('仅供隔离的浏览器测试调用');
+const workspace = join(homedir(),'last-seat');
+mkdirSync(workspace);
+CliScanner.prototype.scanCliTools = async function(){ return this.getCachedCliStore(); };
+const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),dbPath:':memory:',
+  workspacePath:workspace,uiDistDir:resolve('packages/ui/dist')});
+process.on('SIGTERM',async()=>{await kernel.close();process.exit(0);});
+const { repo } = kernel;
+const session = repo.listSessions()[0];
+if (scenario !== 'EMPTY') {
+  const git = (...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
+  git('init','-q','-b','main');
+  git('config','user.name','Fixture');
+  git('config','user.email','demo@example.invalid');
+  writeFileSync(join(workspace,'readme.txt'),'last seat');
+  git('add','.');git('commit','-qm','base');
+  const baseline = git('rev-parse','HEAD');
+  const goal='避免最后一个名额被重复预约';
+  const planId='plan_demo',runId='run_'+planId;
+  const passed=['MERGED','AWAITING_MERGE'].includes(scenario);
+  if(scenario!=='CHECK_PERMISSION') repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[workspace]:['test']}});
+  const user=repo.addMessage({sessionId:session.id,type:'USER_TEXT',senderId:'user',senderName:'我',content:goal,attachments:[]});
+  const task={id:'api',title:'检查重复预约',executionSpec:'处理并发写入',agentId:'dev',targetFiles:['api.txt'],
+    writeScope:['api.txt'],role:'implement' as const,acceptanceCriteria:['仅一个请求可成功'],dependsOn:[]};
+  repo.persistPlanMessage({sessionId:session.id,supervisorId:session.supervisorAgentId,supervisorName:'主控',
+    plan:{planId,runId,status:'APPROVED',planMarkdown:'最后一席 · 验收并发预约',originalGoal:goal,originMessageId:user.id,
+      revisionCount:0,proposedTasks:[task],graphVersion:1,remainingStages:[[{...task,id:'ui',title:'同步按钮状态'}]],
+      planningInfo:{source:'cli',stage:1,stageCount:2,elapsedMs:1,repair:false,attempts:[]}}});
+  const branch='agentoffice/run-demo';
+  git('switch','-q','-c',branch);
+  writeFileSync(join(workspace,'api.txt'),'ok');git('add','.');git('commit','-qm','candidate');
+  const sha=git('rev-parse','HEAD');
+  git('switch','-q','main');
+  if(scenario==='MERGED')git('merge','--ff-only',sha);
+  if(scenario==='AWAITING_MERGE')writeFileSync(join(workspace,'notes.txt'),'draft');
+  const th=repo.createThread({sessionId:session.id,agentId:'dev',agentName:'研发',title:task.title,latestLine:'已回传',
+    status:'DONE',progress:100,targetFiles:task.targetFiles,executionSpec:task.executionSpec,attachments:[],
+    logSnapshot:'DO_NOT_EXPORT',attempt:1,maxAttempts:3,receipt:{status:'PASSED',durationMs:1,filesChanged:1,
+      additions:1,deletions:0,summary:'已回传',files:[],verifiedAt:100}});
+  repo.saveManagedRun(runId,{...repo.getManagedRun(runId)!,phase:passed?(scenario==='MERGED'?'PUBLISHED':'REVIEWED'):'BLOCKED',
+    threadIds:[th.id],taskThreads:{api:th.id},candidateBranch:branch,candidateSha:sha,settled:true,
+    attempts:[{id:'first',taskId:'api',threadId:th.id,agentId:'dev',input:baseline,before:baseline,after:sha,
+      dependencies:{},path:workspace,branch,startedAt:1,exitedAt:2,exitCode:0,receipt:'PASSED'}],
+    ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:scenario})});
+}
+console.log('AF_READY');

@@ -1513,7 +1513,7 @@ const UpdateTab: React.FC = () => {
   });
   const [checking, setChecking] = useState(false);
   const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
-  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.0.2'));
+  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.3.0'));
 
   useEffect(() => {
     let cancelled = false;
@@ -1626,7 +1626,7 @@ const UpdateTab: React.FC = () => {
       {checkResult.status === 'up-to-date' && checkResult.latest && (
         <section className="rounded-xl border border-ao-hairline bg-ao-surface p-4 flex items-center gap-2 text-[13px] text-ao-secondary">
           <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-          当前 v{currentVersion} 已是 GitHub 最新正式版。
+          当前 v{currentVersion} 未发现更高版本的正式发布。
         </section>
       )}
 

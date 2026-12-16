@@ -134,6 +134,7 @@ export const TopBar: React.FC = () => {
     return batches[0]?.threads ?? [];
   }, [threads]);
 
+  const receipt = useOfficeStore(s => s.deliveries.find(d => d.runId === currentBatchThreads[0]?.runId));
   const totalThreads = currentBatchThreads.length;
   const doneThreads = currentBatchThreads.filter((t) => t.status === 'DONE').length;
   const runningThreads = currentBatchThreads.filter((t) =>
@@ -437,7 +438,9 @@ export const TopBar: React.FC = () => {
               />
             </div>
             <span className="text-[11.5px] text-ao-secondary font-mono-tabular whitespace-nowrap">
-              {globalProgress}%
+              {receipt?.attention
+                ? (receipt.integration === 'pending' ? '待合入' : '等我处理')
+                : receipt?.review === 'waiting' && receipt.execution === 'returned' ? '待验收' : `${globalProgress}%`}
               {totalThreads > 0 && (
                 <span className="text-ao-muted ml-0.5">
                   ({doneThreads}/{totalThreads})

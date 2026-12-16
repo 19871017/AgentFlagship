@@ -1,3 +1,4 @@
+import { replanFromRun } from './DeliveryBoard';
 import { tokenSourceLabel } from '../utils/flowEvents';
 import React from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
@@ -25,7 +26,7 @@ export type AgentTaskFlowNode = Node<AgentTaskNodeData, 'threadNode'>;
 /**
  * 极简 2D 多 Agent 协同节点（206×96px）：
  * - 仅保留 4 项核心真实状态：官方 Logo 瓷砖、消费模型名、Token 用量、完成度进度
- * - 悬停右上角提供 [终端][Diff][重试] 快捷操作，点击节点查看右侧详情
+ * - 悬停右上角提供 [终端][Diff][重新规划] 快捷操作，点击节点查看右侧详情
  */
 export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) => {
   const { thread, agentKind, selected } = data;
@@ -153,12 +154,12 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
 
         <button
           type="button"
-          data-testid={`node-action-retry-${thread.id}`}
-          aria-label="重试"
-          title="重试"
+          data-testid={`node-action-replan-${thread.id}`}
+          aria-label="重新规划"
+          title="带回原指令，不自动发送"
           onClick={(e) => {
             e.stopPropagation();
-            void interveneThread(thread.id, { action: 'retry' });
+            replanFromRun(thread.runId, thread.title);
           }}
           className="h-6 w-6 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer"
         >

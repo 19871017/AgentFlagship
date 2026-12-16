@@ -1,7 +1,11 @@
+import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { getDatabaseSchemaVersion } from './database.js';
+import { projectDelivery } from '../supervisor/delivery.js';
+import type { RunEvidence } from '../supervisor/run-evidence.js';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
   normalizePlanningTimeouts,
@@ -28,6 +32,7 @@ import {
   type ProjectMemoryCategory,
   type ProviderConfig,
   type ProviderType,
+  type RecoveryRequest,
   type RouteStage,
   type SessionDetail,
   type SessionSummary,
@@ -231,10 +236,9 @@ export function maskApiKey(apiKey: string): string {
   return `${prefix}****${suffix}`;
 }
 
-/**
- * 基于 SQLite 的完整持久化仓库
- */
-export interface ManagedRunSnapshot {
+export interface ManagedRunSnapshot extends Partial<RunEvidence> {
+  schemaVersion?: 1; revision?: number; interruptedPhase?: string; cancelled?: boolean;
+  repository?: string; originalBranch?: string; workspaceKey?: string; supervisorId?: string; allowAutoPublish?: boolean;
   runId?: string; sessionId: string; workspace: string; phase: string; threadIds: string[]; goal: string;
   planId?: string; revisionCount?: number; originMessageId?: string; attachmentIds?: string[];
   tasks?: PlanPayload['proposedTasks']; policy?: ModelRoutingPolicy; disablePrerequisites?: boolean;
@@ -242,8 +246,47 @@ export interface ManagedRunSnapshot {
   candidateBranch?: string; candidatePath?: string; candidateSha?: string; originalSha?: string; summary?: string;
 }
 
+/** 仅在审批时取证。非 Git、分离 HEAD 或读取失败仍可走原派发流程。 */
+function approvalWorkspace(workspaceKey: string): Pick<ManagedRunSnapshot, 'workspace' | 'repository' | 'originalBranch' | 'originalSha'> {
+  let workspace = workspaceKey;
+  try {
+    workspace = realpathSync(workspaceKey);
+    const output = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', 'HEAD', '--symbolic-full-name', 'HEAD'], {
+      cwd: workspace, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const [commonDir, originalSha, originalBranch] = output.trimEnd().split(/\r?\n/);
+    if (isAbsolute(commonDir) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(originalSha) && originalBranch?.startsWith('refs/heads/')) {
+      return { workspace, repository: realpathSync(commonDir), originalBranch, originalSha };
+    }
+  } catch { /* 无法核实基线时不补造审批证据 */ }
+  return { workspace };
+}
+
+/** 基于 SQLite 的完整持久化仓库 */
 export class KernelRepository {
   constructor(private readonly db: DatabaseSync) {}
+
+  private inRunTransaction = false;
+
+  /** 先锁定写入，再检查快照版本。旧版 Node 的 DatabaseSync 尚无 isTransaction。 */
+  atomicRun<T>(fn: () => T): T {
+    const outer = this.inRunTransaction;
+    const nested = outer || this.db.isTransaction;
+    this.db.exec(nested ? 'SAVEPOINT managed_run' : 'BEGIN IMMEDIATE');
+    this.inRunTransaction = true;
+    try {
+      const result = fn();
+      this.db.exec(nested ? 'RELEASE managed_run' : 'COMMIT');
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction !== false) {
+        this.db.exec(nested ? 'ROLLBACK TO managed_run; RELEASE managed_run' : 'ROLLBACK');
+      }
+      throw error;
+    } finally {
+      this.inRunTransaction = outer;
+    }
+  }
 
   // ============================================================================
   // Sessions
@@ -394,7 +437,23 @@ export class KernelRepository {
     if (!session) return null;
 
     const messages = this.listMessagesBySession(sessionId);
-    const threads = this.listThreadsBySession(sessionId);
+    // 重启后没有内存中的 threadRunIdMap。仅修正展示层，不改写旧线程及日志。
+    const byThread = new Map<string,ManagedRunSnapshot>();
+    for (const run of this.listManagedRuns(sessionId)) {
+      for (const id of run.threadIds) if (!byThread.has(id)) byThread.set(id,run);
+    }
+    const threads = this.listThreadsBySession(sessionId).map(thread => {
+      const run = byThread.get(thread.id);
+      if (run) {
+        thread.runId = run.runId;
+        if (thread.status === 'FAILED' && thread.receipt?.status === 'PASSED' &&
+            ['验收通过，尚未合入','已回传，本轮未通过或待验收'].includes(thread.latestLine ?? '')) {
+          thread.status = 'DONE';
+          thread.progress = 100;
+        }
+      }
+      return thread;
+    });
     const memories = this.listMemoriesByWorkspace(session.workspacePath);
     return {
       session,
@@ -710,10 +769,13 @@ export class KernelRepository {
     existingMessageId?: string; approvalMessageId?: string; lockedAgentIds?: Record<string, string>;
   }): ChatMessage | null {
     const { sessionId, plan, supervisorId, existingMessageId, approvalMessageId } = input;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.atomicRun(() => {
       const session = this.getSessionById(sessionId);
       if (!session) throw new Error('方案所属会话不存在');
+      if (plan.previousPlanId && !approvalMessageId && !existingMessageId && plan.status === 'PENDING') {
+        this.db.prepare('INSERT INTO stage_offers(session_id, previous_plan_id, next_plan_id) VALUES (?, ?, ?)')
+          .run(sessionId, plan.previousPlanId, plan.planId);
+      }
       let message: ChatMessage | null;
       if (approvalMessageId) {
         const card = this.getMessageById(approvalMessageId);
@@ -721,10 +783,7 @@ export class KernelRepository {
             card.planPayload?.planId !== plan.planId || card.planPayload.revisionCount !== plan.revisionCount) {
           throw new Error('方案版本已变化，请刷新后重试。');
         }
-        if (card.planPayload.status === 'APPROVED') {
-          this.db.exec('COMMIT');
-          return null;
-        }
+        if (card.planPayload.status === 'APPROVED') return null;
         if (card.planPayload.status !== 'PENDING') throw new Error('此方案已取消或已被修订，不能执行。');
         message = this.updateMessage(approvalMessageId, { planPayload: plan });
       } else {
@@ -746,19 +805,17 @@ export class KernelRepository {
       if (plan.status === 'APPROVED') {
         if (!plan.runId || this.getManagedRun(plan.runId)) throw new Error('方案运行标识缺失或已占用');
         this.saveManagedRun(plan.runId, {
-          sessionId, workspace: session.workspacePath, phase: 'PREPARING', threadIds: [],
+          sessionId, phase: 'PREPARING', threadIds: [], schemaVersion: 1,
+          supervisorId, allowAutoPublish: true, workspaceKey: session.workspacePath,
+          ...approvalWorkspace(session.workspacePath),
           planId: plan.planId, revisionCount: plan.revisionCount, originMessageId: plan.originMessageId,
           goal: plan.originalGoal ?? plan.planMarkdown, attachmentIds: plan.attachmentIds ?? [],
           disablePrerequisites: plan.disablePrerequisites, tasks: plan.proposedTasks,
           lockedAgentIds: input.lockedAgentIds, policy: this.getModelRoutingPolicy(),
         });
       }
-      this.db.exec('COMMIT');
       return message;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   getManagedRun(runId: string): ManagedRunSnapshot | null {
@@ -766,30 +823,116 @@ export class KernelRepository {
     return row ? safeParseJson<ManagedRunSnapshot | null>(row.value_json, null) : null;
   }
 
+  listManagedRuns(sessionId?: string): ManagedRunSnapshot[] {
+    const rows = this.db.prepare("SELECT key, value_json FROM app_settings WHERE key GLOB 'orchestration_run:*' ORDER BY updated_at DESC, key").all();
+    const result: ManagedRunSnapshot[] = [];
+    for (const row of rows) {
+      const run = safeParseJson<ManagedRunSnapshot | null>(row.value_json, null);
+      const runId = asString(row.key).slice('orchestration_run:'.length);
+      if (!run || !runId || (run.runId && run.runId !== runId) || !Array.isArray(run.threadIds) ||
+          !run.sessionId || (sessionId !== undefined && run.sessionId !== sessionId)) continue;
+      result.push({ ...run, runId });
+    }
+    return result;
+  }
+
   saveManagedRun(runId: string, state: ManagedRunSnapshot): void {
-    const previous = this.getManagedRun(runId);
-    if (previous && previous.sessionId !== state.sessionId) throw new Error('运行与会话不匹配');
-    const snapshot = { ...previous, ...state, runId, originalSha: previous?.originalSha ?? state.originalSha };
-    this.db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)')
-      .run(`orchestration_run:${runId}`, JSON.stringify(snapshot), Date.now());
+    this.atomicRun(() => {
+      const previous = this.getManagedRun(runId);
+      if (previous && previous.sessionId !== state.sessionId) throw new Error('运行与会话不匹配');
+      // 快照部分更新时，未提供的字段不应抹掉已记录的回执、审批或取消意图。
+      const patch = Object.fromEntries(Object.entries(state).filter(([, value]) => value !== undefined));
+      const snapshot = {
+        ...previous, ...patch, runId, sessionId:state.sessionId, phase:state.phase, workspace:state.workspace,
+        threadIds:state.threadIds, goal:state.goal, revision: (previous?.revision ?? 0) + 1,
+        schemaVersion: previous ? previous.schemaVersion : 1,
+        originalSha: previous?.originalSha ?? state.originalSha,
+        repository: previous?.repository ?? state.repository,
+        originalBranch: previous?.originalBranch ?? state.originalBranch,
+        workspaceKey: previous?.workspaceKey ?? state.workspaceKey,
+        supervisorId: previous?.supervisorId ?? state.supervisorId,
+        allowAutoPublish: previous?.allowAutoPublish ?? state.allowAutoPublish,
+        cancelled: previous?.cancelled || state.cancelled,
+      };
+      this.db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)')
+        .run(`orchestration_run:${runId}`, JSON.stringify(snapshot), Date.now());
+      if (this.getSessionById(snapshot.sessionId) && (previous?.phase !== snapshot.phase ||
+          previous?.candidateSha !== snapshot.candidateSha || previous?.review?.sha !== snapshot.review?.sha ||
+          previous?.cancelled !== snapshot.cancelled || previous?.settled !== snapshot.settled)) {
+        const receipt = projectDelivery(snapshot);
+        this.db.prepare(`INSERT INTO delivery_events
+          (run_id, revision, session_id, phase, candidate, reason, checked_json, recorded_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(runId, snapshot.revision, snapshot.sessionId, snapshot.phase,
+            receipt.candidate ?? null, receipt.reason, JSON.stringify(receipt.verified), Date.now());
+      }
+    });
+  }
+
+  private inspectRecoveryClaim(sessionId: string, runId: string, request: RecoveryRequest) {
+    const run = this.getManagedRun(runId);
+    if (!run || run.sessionId !== sessionId || (run.runId && run.runId !== runId) || !this.getSessionById(sessionId)) {
+      throw new Error('运行不存在或与会话不匹配');
+    }
+    const { action, revision, expectedSha, idempotencyKey, taskId, agentId } = request;
+    if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) throw new Error('确认操作缺少幂等键');
+    if (!['resume', 'publish', 'end', 'reassign', 'dismiss'].includes(action)) throw new Error('未知恢复操作');
+    // 明确列出协议字段，避免顺序不同误判重复请求，或记录客户端额外传入的文本。
+    const key = `recovery_claim:${JSON.stringify([runId, idempotencyKey])}`;
+    const payload = JSON.stringify({ sessionId, action, revision, expectedSha, taskId, agentId });
+    const existing = this.db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(key);
+    if (existing && existing.value_json !== payload) throw new Error('幂等键已用于不同的确认请求');
+    return { run, key, payload, duplicate: !!existing };
+  }
+
+  isRecoveryDuplicate(sessionId: string, runId: string, request: RecoveryRequest): boolean {
+    return this.inspectRecoveryClaim(sessionId, runId, request).duplicate;
+  }
+
+  claimRecovery(sessionId: string, runId: string, request: RecoveryRequest): 'claimed' | 'duplicate' {
+    return this.atomicRun(() => {
+      const { run, key, payload, duplicate } = this.inspectRecoveryClaim(sessionId, runId, request);
+      if (duplicate) return 'duplicate';
+      if (request.revision !== (run.revision ?? 0)) throw new Error('恢复版本已变化，请刷新后重试');
+      if (request.expectedSha !== (run.candidateSha ?? run.originalSha ?? '')) throw new Error('预期提交已变化，请刷新后重试');
+      if (request.action !== 'end' && request.action !== 'dismiss' &&
+          (run.cancelled || run.schemaVersion !== 1 || !run.originalSha || !run.repository || !run.originalBranch ||
+            !run.workspaceKey || !run.supervisorId || !run.planId || !run.tasks?.length || !run.policy)) {
+        throw new Error('运行已取消或缺少审批依据，无法继续');
+      }
+      if (request.action === 'reassign' && (typeof request.agentId !== 'string' || !request.agentId.trim() ||
+          !run.tasks?.some(task => task.id === request.taskId))) {
+        throw new Error('改派需要有效的任务与成员');
+      }
+      this.db.prepare('INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)').run(key, payload, Date.now());
+      this.saveManagedRun(runId, run);
+      return 'claimed';
+    });
   }
 
   recoverManagedRuns(): void {
-    const rows = this.db.prepare("SELECT key, value_json FROM app_settings WHERE key GLOB 'orchestration_run:*'").all() as DbRow[];
-    for (const row of rows) {
-      const run = safeParseJson<Parameters<KernelRepository['saveManagedRun']>[1] | null>(row.value_json, null);
-      if (!run || !['PREPARING', 'RUNNING', 'REVIEWING', 'PUBLISHING'].includes(run.phase) || !this.getSessionById(run.sessionId)) continue;
-      for (const id of run.threadIds) {
-        const thread = this.getThreadById(id);
-        if (thread?.sessionId === run.sessionId && thread.status !== 'FAILED') {
-          this.updateThread(id, { status: 'FAILED', latestLine: '执行中断，需核对候选，未自动重跑' });
+    this.atomicRun(() => {
+      for (const run of this.listManagedRuns()) {
+        if (!run.runId || !['PREPARING', 'RUNNING', 'REVIEWING', 'PUBLISHING'].includes(run.phase)) continue;
+        const session = this.getSessionById(run.sessionId);
+        if (!session) continue;
+        for (const id of run.threadIds) {
+          if (typeof id !== 'string') continue;
+          const thread = this.getThreadById(id);
+          if (thread?.sessionId === run.sessionId && thread.status !== 'FAILED' && thread.status !== 'DONE') {
+            this.updateThread(id, { status: 'FAILED', latestLine: run.cancelled ? '已取消，保留现场' : '执行中断，需核对候选，未自动重跑' });
+          }
         }
+        const note = [
+          run.cancelled ? '本轮执行已取消，已保留现场。' : '本轮执行因重启而中断，未自动重跑。',
+          run.candidateBranch && `候选分支：${run.candidateBranch}。`,
+          run.candidatePath && `候选工作树：${run.candidatePath}。`,
+          run.phase === 'PUBLISHING' && '重启前有合入操作，请先核对实际 Git 提交。',
+        ].filter(Boolean).join('');
+        this.saveManagedRun(run.runId, { ...run, phase: 'INTERRUPTED', interruptedPhase: run.phase, summary: note });
+        if (session.planStatus === 'EXECUTING') this.updateSession(run.sessionId, { planStatus: 'IDLE' });
+        this.addMessage({ sessionId: run.sessionId, senderId: 'system', senderName: '恢复检查', type: 'SYSTEM_EVENT', content: note, attachments: [] });
       }
-      const note = `本轮执行因重启而中断，未自动重跑。${run.candidateBranch ? `候选分支：${run.candidateBranch}。` : ''}${run.candidatePath ? `候选工作树：${run.candidatePath}。` : ''}${run.phase === 'PUBLISHING' ? '重启前有合入操作，请先核对实际 Git 提交。' : ''}`;
-      this.saveManagedRun(asString(row.key).slice('orchestration_run:'.length), { ...run, phase: 'INTERRUPTED', summary: note });
-      this.updateSession(run.sessionId, { planStatus: 'IDLE' });
-      this.addMessage({ sessionId: run.sessionId, senderId: 'system', senderName: '恢复检查', type: 'SYSTEM_EVENT', content: note, attachments: [] });
-    }
+    });
   }
 
   private mapThreadRow(row: DbRow): ThreadNode {

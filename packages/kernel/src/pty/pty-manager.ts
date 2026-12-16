@@ -26,6 +26,9 @@ export interface SpawnPtyOptions {
   closeStdin?: boolean;
   /** 数据输出回调 */
   onData: (data: string) => void;
+  signal?: AbortSignal;
+  /** 即使已请求停止，也只在系统实际回报退出后通知。 */
+  onClosed?: (code: number) => void;
   /** 进程退出回调 */
   onExit: (code: number, signal?: number | string) => void;
 }
@@ -99,6 +102,7 @@ export class PtyManager {
     }
 
     const nodePty = await this.loadNodePty();
+    options.signal?.throwIfAborted();
     if (nodePty) {
       try {
         const ptyProc = nodePty.spawn(options.command, args, {
@@ -128,10 +132,11 @@ export class PtyManager {
         });
 
         ptyProc.onExit(({ exitCode, signal }) => {
+          options.onClosed?.(signal ? 1 : exitCode);
           if (record.exited) return;
           record.exited = true;
           this.processes.delete(id);
-          record.onExit(exitCode, signal);
+          record.onExit(signal ? 1 : exitCode, signal);
         });
 
         return record.handle;
@@ -189,10 +194,11 @@ export class PtyManager {
     });
 
     child.on('close', (code, signal) => {
+      options.onClosed?.(code ?? 1);
       if (record.exited) return;
       record.exited = true;
       this.processes.delete(id);
-      record.onExit(code ?? 0, signal ?? undefined);
+      record.onExit(code ?? 1, signal ?? undefined);
     });
 
     return record.handle;

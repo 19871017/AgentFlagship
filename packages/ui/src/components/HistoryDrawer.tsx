@@ -1,3 +1,4 @@
+import { PendingList } from './DeliveryBoard';
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Brain, ChevronDown, Loader2, Pencil, Pin, Plus, Sparkles, Trash2, X } from 'lucide-react';
@@ -181,6 +182,7 @@ export const HistoryDrawer: React.FC = () => {
 
             {/* 历史会话列表 */}
             <div className="flex-1 overflow-y-auto divide-y divide-ao-hairline">
+              {open && <PendingList />}
               <div className="p-3">
                 <div className="text-[11px] font-medium text-ao-muted mb-2 flex items-center justify-between">
                   <span>历史会话</span>

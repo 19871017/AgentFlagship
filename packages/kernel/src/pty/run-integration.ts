@@ -7,6 +7,26 @@ import type { WorktreeContext } from './worktree-manager.js';
 
 const execFileAsync = promisify(execFile);
 
+export class DeliveryChangedError extends Error {
+  constructor(readonly files: string[]) {
+    super('Delivered files changed in a subsequent Git integration');
+    this.name = 'DeliveryChangedError';
+  }
+}
+
+export interface RecoveryGitBase {
+  workspace: string;
+  repository: string;
+  originalBranch: string;
+  originalSha: string;
+}
+
+export interface RecoveryGitCandidate extends RecoveryGitBase {
+  candidateBranch: string;
+  candidatePath: string;
+  candidateSha: string;
+}
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
@@ -40,7 +60,7 @@ function checkedOutBranch(cwd: string): Promise<string> {
 }
 
 async function isClean(cwd: string): Promise<boolean> {
-  return !await git(cwd, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none');
+  return !await git(cwd, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none');
 }
 
 async function commonDir(cwd: string): Promise<string> {
@@ -77,6 +97,59 @@ async function assertHistoryScope(cwd: string, base: string, tip: string, scope?
   // 检查整个即将合入的历史，而不只检查生成树的最终差异。关闭 rename 检测以同时验证移动前后的路径。
   const changed = await git(cwd, 'log', '--format=', '--name-only', '-z', '--no-renames', '-m', `${base}..${tip}`, '--');
   assertScope(paths(changed), scope);
+}
+
+async function assertCommits(cwd: string, ...shas: string[]): Promise<void> {
+  await Promise.all([...new Set(shas)].map(async (sha) => {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ||
+        (await git(cwd, 'rev-parse', '--verify', '--end-of-options', `${sha}^{commit}`)).trim() !== sha) {
+      throw new Error('Expected an exact Git commit SHA');
+    }
+  }));
+}
+
+/** 仅信任原仓库登记的工作树根目录，不能从子目录或另一仓库接管同名分支。 */
+async function registeredHead(input: Pick<RecoveryGitBase, 'workspace' | 'repository'>, cwd: string, ref: string): Promise<string> {
+  const [repository, branch, sha, worktrees] = await Promise.all([
+    commonDir(cwd), checkedOutBranch(cwd), head(cwd),
+    git(input.workspace, 'worktree', 'list', '--porcelain', '-z'),
+  ]);
+  const registered = worktrees.split('\0\0').some((block) => {
+    const fields = paths(block);
+    return fields[0] === `worktree ${cwd}` && fields.includes(`branch ${ref}`) && fields.includes(`HEAD ${sha}`);
+  });
+  if (repository !== input.repository || !registered || branch !== ref || !ref.startsWith('refs/heads/')) {
+    throw new Error('Git repository, worktree or branch does not match the recovery record');
+  }
+  return sha;
+}
+
+async function changedPaths(cwd: string, from: string, to: string): Promise<string[]> {
+  if (from === to) return [];
+  return paths(await git(cwd, 'diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', '--no-renames',
+    '--ignore-submodules=none', from, to, '--'));
+}
+
+async function historyPaths(cwd: string, from: string, to: string): Promise<string[]> {
+  if (from === to) return [];
+  // 合并提交只比较集成前的第一父提交，避免把其他并行任务的成果算进本次交付。
+  return paths(await git(cwd, 'log', '--format=', '--name-only', '-z', '--no-renames',
+    '--diff-merges=first-parent', `${from}..${to}`, '--'));
+}
+
+async function attemptPreview(cwd: string, base: string, untracked: string[]): Promise<string> {
+  const limit = 8192;
+  const tooLarge = '差异超过 8 KiB，请在本地工作树查看。';
+  try {
+    const { stdout } = await execFileAsync('git', [
+      '--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', base, '--',
+    ], { cwd, timeout: 30_000, maxBuffer: limit });
+    const preview = stdout + untracked.map((file) => `?? ${JSON.stringify(file)}\n`).join('');
+    return Buffer.byteLength(preview) > limit ? tooLarge : preview;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return tooLarge;
+    throw error;
+  }
 }
 
 /** 一个托管运行拥有的 Git 候选分支；只有 publish 会尝试更新原工作区。 */
@@ -119,6 +192,110 @@ export class RunIntegration {
     return new RunIntegration(workspace, repository, originalBranch, originalHead, candidateBranch, executionPath, scratch);
   }
 
+  static async checkTarget(input: RecoveryGitBase): Promise<string> {
+    const workspace = await realpath(input.workspace);
+    const current = await registeredHead(input, workspace, input.originalBranch);
+    if (!await isClean(workspace)) throw new Error('Original Git worktree has uncommitted changes');
+    return current;
+  }
+
+  static async verifyLanding(input: RecoveryGitBase, expected: string): Promise<void> {
+    try {
+      await assertCommits(input.workspace, input.originalSha, expected);
+      await assertAncestor(input.workspace, input.originalSha, expected);
+      const head = await RunIntegration.checkTarget(input);
+      if (head === expected && head !== input.originalSha) return;
+      if (head === input.originalSha) throw new Error('目标仍在基线，请先手动快进到候选提交。');
+      throw new Error('目标提交已变化，压缩合并或其他提交不能沿用验收，请重新验证。');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.startsWith('目标')) throw error;
+      throw new Error(message.includes('uncommitted') ? '原目录有草稿，请先自行保存并清理。' : '仓库、分支或提交链不匹配，请重新核对。');
+    }
+  }
+
+  static async reconnect(input: RecoveryGitCandidate): Promise<RunIntegration> {
+    const { repository, originalBranch, originalSha, candidatePath, candidateBranch, candidateSha } = input;
+    const workspace = await realpath(input.workspace);
+    const scratch = path.dirname(candidatePath);
+    // close() 仅能清理由 open() 创建的候选和临时目录。
+    if (candidatePath === workspace || path.basename(candidatePath) !== 'checkout' ||
+        !path.basename(scratch).startsWith('agentoffice-run-') || !candidateBranch.startsWith('agentoffice/run-') ||
+        !candidateBranch.endsWith(`-${path.basename(scratch).slice(-6)}`)) {
+      throw new Error('Unexpected Git candidate worktree path or branch');
+    }
+    await RunIntegration.checkTarget({ ...input, workspace });
+    const run = new RunIntegration(workspace, repository, originalBranch, originalSha, candidateBranch, candidatePath, scratch);
+    run.integratedSha = candidateSha;
+    await run.checkRecoveryCandidate();
+    return run;
+  }
+
+  private async checkRecoveryCandidate(): Promise<void> {
+    if (this.closed || this.worktreeRemoved) throw new Error('Git candidate worktree is closed');
+    if (await realpath(this.executionPath) !== this.executionPath) throw new Error('Git candidate worktree path changed');
+    const candidate = await registeredHead(this, this.executionPath, `refs/heads/${this.candidateBranch}`);
+    if (candidate !== this.integratedSha || !await isClean(this.executionPath)) {
+      throw new Error('Git candidate HEAD or worktree changed since the last integration');
+    }
+    await assertCommits(this.executionPath, this.originalHead);
+    await assertAncestor(this.executionPath, this.originalHead, candidate);
+  }
+
+  assertReady(): Promise<void> {
+    return this.serialize(async () => {
+      const target = await RunIntegration.checkTarget({ ...this, originalSha: this.originalHead });
+      if (target !== this.originalHead) throw new Error('Original Git HEAD changed since the run started');
+      await this.checkRecoveryCandidate();
+    });
+  }
+
+  verifyDelivery(base: string, before: string, after: string, scope?: string[]): Promise<string[]> {
+    return this.serialize(async () => {
+      const cwd = this.executionPath;
+      const allowed = normalizeScope(scope);
+      await this.checkRecoveryCandidate();
+      await assertCommits(cwd, base, before, after);
+      await Promise.all([
+        assertAncestor(cwd, this.originalHead, base), assertAncestor(cwd, base, before),
+        assertAncestor(cwd, before, after), assertAncestor(cwd, after, this.integratedSha),
+      ]);
+      if (before === after) return [];
+      const changed = await changedPaths(cwd, before, after);
+      assertScope(changed, allowed);
+      if (allowed) assertScope(await historyPaths(cwd, before, after), allowed);
+      // 合并可能舍弃侧分支的文件。既比较最终树，也核对曾被覆盖又恢复的路径。
+      const [finalChanges, edits] = await Promise.all([
+        changedPaths(cwd, after, this.integratedSha), historyPaths(cwd, after, this.integratedSha),
+      ]);
+      const subsequent = new Set([...finalChanges, ...edits]);
+      const overwritten = changed.filter((file) => subsequent.has(file));
+      if (overwritten.length) throw new DeliveryChangedError(overwritten);
+      return changed;
+    });
+  }
+
+  static async inspectAttempt(
+    input: RecoveryGitBase, attemptPath: string, branch: string, base: string, onDiff?: (diff: string) => void,
+  ): Promise<string[]> {
+    const [cwd, workspace] = await Promise.all([realpath(attemptPath), realpath(input.workspace)]);
+    if (cwd === workspace || (await lstat(attemptPath)).isSymbolicLink()) {
+      throw new Error('Invalid Git attempt worktree');
+    }
+    await registeredHead(input, workspace, input.originalBranch);
+    const tip = await registeredHead(input, cwd, `refs/heads/${branch}`);
+    await assertCommits(cwd, input.originalSha, base);
+    await Promise.all([assertAncestor(cwd, input.originalSha, base), assertAncestor(cwd, base, tip)]);
+    const diff = ['--no-optional-locks', 'diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', '--no-renames', '--ignore-submodules=none'];
+    const [committed, indexed, unstaged, other] = await Promise.all([
+      historyPaths(cwd, base, tip), git(cwd, ...diff, '--cached', tip, '--'), git(cwd, ...diff, '--'),
+      git(cwd, 'ls-files', '--others', '--exclude-standard', '-z', '--'),
+    ]);
+    const untracked = paths(other);
+    if (onDiff) onDiff(await attemptPreview(cwd, base, untracked));
+    return [...new Set([...committed, ...paths(indexed), ...paths(unstaged), ...untracked])].sort();
+  }
+
   get sourceRef(): string {
     return this.integratedSha;
   }
@@ -157,7 +334,10 @@ export class RunIntegration {
     return sha;
   }
 
-  stage(ctx: WorktreeContext, expectedBase: string, options?: { writeScope?: string[] }): Promise<{ sha: string; filesChanged: boolean }> {
+  stage(ctx: WorktreeContext, expectedBase: string, options?: {
+    writeScope?: string[];
+    onIntegrated?: (before: string, after: string) => void;
+  }): Promise<{ sha: string; filesChanged: boolean }> {
     return this.serialize(async () => {
       if (!ctx.isGitWorktree || !ctx.branchName) throw new Error('A Git child worktree and branch are required');
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedBase) || ctx.baseCommit !== expectedBase) {
@@ -206,6 +386,7 @@ export class RunIntegration {
       await assertAncestor(cwd, child, snapshot);
       await assertHistoryScope(cwd, child, snapshot, scope);
       if (!await git(cwd, 'diff', '--name-only', '-z', expectedBase, snapshot, '--')) {
+        options?.onIntegrated?.(this.integratedSha, this.integratedSha);
         return { sha: this.integratedSha, filesChanged: false };
       }
 
@@ -230,6 +411,7 @@ export class RunIntegration {
       }
       this.integratedSha = await head(this.executionPath);
       const diff = await git(this.executionPath, 'diff', '--name-only', '-z', previous, this.integratedSha, '--');
+      options?.onIntegrated?.(previous, this.integratedSha);
       return { sha: this.integratedSha, filesChanged: diff.length > 0 };
     });
   }

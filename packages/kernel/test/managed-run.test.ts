@@ -124,6 +124,14 @@ test('reopens only the task cited by the supervisor and reviews the changed SHA 
   assert.match(report.content,/主控验收通过，已合入/);
   assert.deepEqual([calls.get('api'),calls.get('docs')],[2,1]);
   assert.equal(new Set(reviewed).size,2);
+  const snapshot=f.repo.getManagedRun(`run_${plan.planId}`)!;
+  assert.equal(snapshot.attempts?.length,3);
+  assert.equal(snapshot.attempts?.find(a=>a.taskId==='api')?.invalidated,true);
+  assert.equal(snapshot.review?.sha,reviewed[1]);
+  assert.equal(snapshot.publishIntent,reviewed[1]);
+  assert.ok(snapshot.attempts?.every(a=>a.exitedAt && a.before && a.after && a.receipt));
+  assert.ok(snapshot.feedbackId);
+  assert.ok(snapshot.settled);
 });
 
 test('Claude 复核只接受本工作区明确授权，撤销后不再发送候选', async t => {
@@ -181,3 +189,141 @@ test('合成仓库中 Codex 返回文本，Claude 复核候选后合入', {skip:
   assert.match((await f.report()).content,/主控验收通过，已合入/);
   assert.equal(git(f.root,'show','HEAD:api.txt'),'HELLO_API');
 });
+
+function afterRestart(f: ReturnType<typeof fixture>) {
+  f.repo.recoverManagedRuns();
+  const service = new Orchestrator({repo:f.repo,worktreeManager:new WorktreeManager(),
+    scanner:{setAgentRuntimeOverlay() {}},broadcast() {},getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
+  Object.assign(service,{getAgents:()=>['worker1','worker2','worker3','supervisor'].map(agent),broadcastAgentsUpdated(){},listPrerequisiteSkills:()=>[]});
+  return service;
+}
+
+test('重启只补等待项，双窗口只派一次，复核后须单独确认合入',async t=>{
+  const f=fixture(t);
+  const id=f.session.id;
+  f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']}});
+  const calls:string[]=[];
+  const worker=async (r:{assistantOutput:string},_:AgentInfo,th:{title:string},dir:string)=>{
+    calls.push(th.title);
+    writeFileSync(path.join(dir,`${th.title}.txt`),'verified\n'); r.assistantOutput='已完成文件实际写入并提供检查记录。'; return 0;
+  };
+  Object.assign(f.orchestrator,{executeCliWorker:worker});
+  const tasks=[task('api'),task('docs',['docs.txt'],['api'])];
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:id,planMarkdown:'协作',proposedTasks:tasks});
+  await f.orchestrator.approvePlan(id,{planId:plan.planId,editedTasks:[tasks[0],{...tasks[1],agentId:'offline'}]});
+  const runId=`run_${plan.planId}`;
+  for(let i=0;i<200 && !f.repo.listThreadsBySession(id).some(th=>th.latestLine?.includes('等待指定成员'));i++) await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual(calls,['api']);
+  await f.orchestrator.shutdown();
+  const service=afterRestart(f);
+  Object.assign(service,{executeCliWorker:worker,getBatchReviewModel:()=>async ({prompt}:{prompt:string})=>{
+    const sha=prompt.match(/"candidateSha"\s*:\s*"([a-f0-9]{40})"/)?.[1];
+    return JSON.stringify({verdict:'PASS',candidateSha:sha,reasons:tasks.map(t=>({message:'已核对候选和测试记录',evidenceIds:['diff','check:test'],taskIds:[t.id],criterionIds:[`${t.id}:1`]}))});
+  }});
+  const preview=async()=> (await service.recoveryPreviews(id)).find(p=>p.runId===runId)!;
+  const before=await preview();
+  assert.equal(before.tasks[0].status,'reuse');
+  assert.ok(before.actions.includes('reassign'));
+  const change={action:'reassign' as const,taskId:'docs',agentId:'worker2',expectedSha:before.expectedSha,revision:before.revision,idempotencyKey:'switch-worker'};
+  await assert.rejects(service.confirmRecovery(id,runId,{...change,agentId:'missing'}));
+  await service.confirmRecovery(id,runId,change);
+  const next=await preview();
+  assert.ok(next.actions.includes('resume'),JSON.stringify(next));
+  const req={action:'resume' as const,revision:next.revision,expectedSha:next.expectedSha,idempotencyKey:'resume-task'};
+  const results=await Promise.all([service.confirmRecovery(id,runId,req),service.confirmRecovery(id,runId,req)]);
+  assert.deepEqual(results.map(r=>r.duplicate).sort(),[false,true]);
+  await assert.rejects(service.confirmRecovery(id,runId,{...req,idempotencyKey:'stale-window'}));
+  await f.report();
+  assert.deepEqual(calls,['api','docs']);
+  assert.equal(existsSync(path.join(f.root,'docs.txt')),false);
+  const reviewed=await preview();
+  assert.ok(reviewed.actions.includes('publish'),JSON.stringify(reviewed));
+  const publish={action:'publish' as const,revision:reviewed.revision,expectedSha:reviewed.expectedSha,idempotencyKey:'publish-once'};
+  writeFileSync(path.join(f.root,'user.txt'),'keep');
+  await assert.rejects(service.confirmRecovery(id,runId,publish));
+  assert.ok(existsSync(path.join(f.root,'user.txt')));
+  rmSync(path.join(f.root,'user.txt'));
+  await service.confirmRecovery(id,runId,publish);
+  assert.equal(git(f.root,'rev-parse','HEAD'),reviewed.expectedSha);
+  assert.equal(f.repo.getManagedRun(runId)?.phase,'PUBLISHED');
+  assert.equal((await service.confirmRecovery(id,runId,publish)).duplicate,true);
+  await service.shutdown();
+});
+
+import { projectDelivery } from '../src/supervisor/delivery.js';
+import { readFileSync, unlinkSync } from 'node:fs';
+
+for (const [scenario, reason] of [
+  ['normal','MERGED'], ['unauthorized','CHECK_PERMISSION'], ['draft','AWAITING_MERGE'],
+  ['missing','MISSING_DEPENDENCY'], ['oversize','INCOMPLETE_DIFF'], ['assertion','REWORK'],
+] as const) {
+  test('交接单 · 两阶段 ' + scenario, {timeout:30000}, async t => {
+    const f = fixture(t);
+    const {repo,orchestrator,root,session:{id:sessionId}} = f;
+    if (scenario === 'missing' || scenario === 'assertion') {
+      writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'example', scripts:{test:'node check.cjs'},
+        devDependencies:{'af-fixture-only':'1.0.0'}}));
+      writeFileSync(path.join(root,'check.cjs'), scenario === 'missing'
+        ? "require('af-fixture-only')" : "require('node:assert/strict').equal(2,3)");
+      git(root,'commit','-am','prepare checks');
+    }
+    const base = git(root,'rev-parse','HEAD');
+    const draft = path.join(root,'draft.txt');
+    if (scenario === 'draft') writeFileSync(draft,'未保存\n');
+    if (scenario !== 'unauthorized') repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:['test']}});
+    let writes=0, reviews=0;
+    Object.assign(orchestrator,{
+      executeCliWorker: async (runtime:{assistantOutput:string}, _a:AgentInfo, _t:unknown, dir:string) => {
+        writes++;
+        writeFileSync(path.join(dir,'api.txt'),scenario === 'oversize' ? 'new data\n'.repeat(8100) : 'ok\n');
+        runtime.assistantOutput='已完成实际实现，产物在 api.txt。';return 0;
+      },
+      getBatchReviewModel: () => async ({prompt}:{prompt:string}) => {
+        reviews++;
+        return JSON.stringify({verdict:'PASS',candidateSha:JSON.parse(prompt).candidateSha,
+          reasons:[{message:'已核对候选与验证结果',evidenceIds:['diff','check:test'],taskIds:['api'],criterionIds:['api:1']}]});
+      },
+    });
+    const plan=await orchestrator.proposeExecutionPlan({sessionId,planMarkdown:'保密样本需求',proposedTasks:[task('api')],
+      graphVersion:1,planningInfo:{source:'cli',stage:1,stageCount:2,elapsedMs:1,repair:false,attempts:[]},
+      remainingStages:[[task('docs',['docs.txt'],['api'])]]});
+    await orchestrator.approvePlan(sessionId,{planId:plan.planId});
+    await f.report();
+    const runId='run_'+plan.planId;
+    const get=()=>repo.getManagedRun(runId)!;
+    const cards=()=>repo.listMessagesBySession(sessionId).filter(m=>m.planPayload?.previousPlanId===plan.planId);
+    const receipt=projectDelivery(get());
+    const sha=get().candidateSha!;
+    assert.equal(receipt.reason, reason,JSON.stringify({receipt,summary:get().summary}));
+    assert.equal(receipt.execution,'returned');
+    assert.ok(!JSON.stringify(receipt).includes(root) && !JSON.stringify(receipt).includes('保密样本需求'));
+    assert.equal(repo.listThreadsBySession(sessionId)[0].status,'DONE');
+    assert.notEqual(sha,base);
+    const target=git(root,'rev-parse','HEAD');
+    assert.equal(target,scenario==='normal'?sha:base);
+    assert.equal(cards().length,scenario==='normal'?1:0);
+    assert.equal(writes,1);
+    assert.equal(reviews,['normal','draft'].includes(scenario)?1:0);
+    console.log('AF01',JSON.stringify({scenario,reason,base,sha,target,writes,reviews,receipt}));
+    if (scenario !== 'draft') return;
+    const check=()=>orchestrator.checkDelivery(sessionId,runId,{revision:receipt.revision,candidate:sha});
+    await assert.rejects(check,/草稿/);
+    assert.equal(readFileSync(draft,'utf8'),'未保存\n');
+    unlinkSync(draft);
+    await assert.rejects(check,/基线/);
+    git(root,'merge','--ff-only',sha);
+    const history=git(root,'reflog','show','--format=%H','main');
+    repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:[]}});
+    await assert.rejects(check,/撤销/);
+    repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:['test']}});
+    const verified = await Promise.all([check(),check()]);
+    assert.deepEqual(verified.map(v=>v.duplicate).sort(),[false,true]);
+    assert.equal((await check()).duplicate,true);
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].planPayload?.status,'PENDING');
+    assert.equal(cards()[0].planPayload?.previousStageSha,sha);
+    assert.equal(get().phase,'PUBLISHED');
+    assert.equal(git(root,'reflog','show','--format=%H','main'),history);
+    assert.deepEqual([writes,reviews],[1,1]);
+  });
+}

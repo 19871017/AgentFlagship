@@ -1,0 +1,184 @@
+import { useState } from 'react';
+import { DeliveryBoard } from './DeliveryBoard';
+import { History, RefreshCw } from 'lucide-react';
+import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
+import { useOfficeStore } from '../store/useOfficeStore';
+
+const statusLabels = {
+  reuse: '可复用', pending: '待执行', retry: '另开尝试', blocked: '需检查', waiting: '等待前置', running: '执行中',
+};
+const actionLabels = {
+  resume: '继续剩余任务', publish: '合入候选提交', end: '保留现场并结束',
+  reassign: '改派成员', dismiss: '不采纳建议',
+};
+const confirmations = {
+  resume: '确认继续', publish: '确认合入', end: '确认结束', reassign: '确认改派', dismiss: '确认不采纳',
+};
+const button = 'min-h-7 px-2.5 rounded-md border border-ao-hairline bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50 disabled:cursor-not-allowed';
+const primary = 'min-h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover disabled:opacity-50 disabled:cursor-not-allowed';
+
+function TaskEvidence({ task }: { task: RecoveryTask }) {
+  return (
+    <li className="py-2">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-medium text-ao-primary">{task.id} · {task.title}</span>
+        <span>{statusLabels[task.status]} · {task.agentId || '成员待定'} · 已尝试 {task.attempts} 次，剩余 {task.remaining} 次</span>
+      </div>
+      <p>{task.reason}</p>
+      {task.sha && <code className="select-text">{task.sha}</code>}
+      {(task.worktree || task.files.length > 0 || task.diff) && (
+        <details className="mt-1">
+          <summary className="w-fit cursor-pointer text-ao-primary">{task.diff ? '查看路径与差异' : '查看路径'}</summary>
+          {task.worktree && <div>工作树 <code className="select-text">{task.worktree}</code></div>}
+          {task.files.map(path => <code key={path} className="block select-text">{path}</code>)}
+          {task.diff && <pre className="mt-1 max-h-56 overflow-auto p-2 rounded bg-ao-subtle select-text text-[11px]">{task.diff}</pre>}
+        </details>
+      )}
+    </li>
+  );
+}
+
+interface Decision {
+  preview: RecoveryPreview;
+  action: RecoveryAction;
+  agentId?: string;
+}
+
+export function RecoveryConfirmation({ preview, action, agentId, onCancel, disabled }: Decision & {
+  onCancel: () => void;
+  disabled: boolean;
+}) {
+  const confirm = useOfficeStore(s => s.confirmRecovery);
+  const { tasks, suggestion } = preview;
+  const target = tasks.find(t => t.id === suggestion?.taskId);
+  const member = suggestion?.alternatives.find(a => a.id === agentId);
+  const reviewOnly = tasks.every(t => t.status === 'reuse');
+  return (
+    <section aria-label={confirmations[action]} className="rounded-lg bg-ao-subtle p-3 space-y-2">
+      <strong className="text-ao-primary">{actionLabels[action]} · {preview.goal}</strong>
+      <div>工作区 <code>{preview.workspace}</code></div>
+      {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code>{preview.expectedSha}</code></div>}
+      {action === 'resume' && (
+        <>
+          <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '保留旧工作树，按原授权继续。另开尝试会消耗剩余次数。'}合入需要单独确认。</p>
+          <ul className="space-y-1">
+            {tasks.map(t => (
+              <li key={t.id}>
+                {statusLabels[t.status]} · {t.id} {t.title} · {t.agentId || '成员待定'} · 剩余 {t.remaining} 次
+                {t.status === 'reuse' && t.sha && <code className="block select-text">{t.sha}</code>}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {action === 'publish' && <p>仅将上述已验收的候选提交合入原目标分支。若目标已变化，将停止合入。</p>}
+      {action === 'end' && <p>保留现有提交和工作树，结束此批次。结束后无法继续剩余任务。</p>}
+      {action === 'reassign' && target && member && (
+        <p>
+          {target.id} · {target.title} 将从 {target.agentId} 改派给 {member.name}（{member.id}），剩余 {target.remaining} 次。
+          {preview.phase === 'RUNNING' ? '确认后将按原授权立即继续调度。' : '改派后仍需另行确认续做。'}
+        </p>
+      )}
+      {action === 'dismiss' && <p>忽略本次调整建议，原计划与成员分配不变。</p>}
+      <div className="flex flex-wrap gap-2 justify-end">
+        <button type="button" className={button} onClick={onCancel}>取消</button>
+        <button type="button" className={primary}
+          disabled={disabled || (action === 'reassign' && (!member || !target))}
+          onClick={() => { onCancel(); void confirm(preview, action, agentId); }}>
+          {confirmations[action]}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
+  const { tasks, suggestion, actions } = preview;
+  const refresh = useOfficeStore(s => s.refreshRecoveries);
+  const loading = useOfficeStore(s => s.recoveryLoading);
+  const pending = useOfficeStore(s => s.recoveryPending);
+  const connected = useOfficeStore(s => s.wsStatus === 'connected');
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [member, setMember] = useState('');
+  const disabled = loading || !!pending || !connected;
+  const counts = Object.entries(statusLabels).flatMap(([status, label]) => {
+    const count = tasks.filter(task => task.status === status).length;
+    return count > 0 ? [`${count} 项${label}`] : [];
+  });
+  const reviewOnly = tasks.length > 0 && tasks.every(task => task.status === 'reuse');
+  return (
+    <article className="rounded-xl bg-ao-surface border border-ao-hairline shadow-ao-card p-3 space-y-2 text-[12px] leading-5 text-ao-secondary [overflow-wrap:anywhere]">
+      <header className="flex items-start gap-2">
+        <History className="mt-0.5 w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="min-w-0 flex-1">
+          <h3 className="font-semibold text-[13px] text-ao-primary">{preview.goal || '任务批次'} · {suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
+          {tasks.length > 0 && <p>{tasks.length} 项任务中，{counts.join('，')}</p>}
+        </div>
+        <button type="button" disabled={loading || !!pending} onClick={() => void refresh()}
+          className="flex items-center gap-1 shrink-0 hover:text-ao-primary disabled:opacity-60">
+          <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />{loading ? '核对中' : '重新核对'}
+        </button>
+      </header>
+      {preview.reason !== suggestion?.reason && <p>{preview.reason}</p>}
+      <details>
+        <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
+        <div>工作区 <code className="select-text">{preview.workspace}</code></div>
+        {preview.expectedSha && <div>{preview.candidateBranch || '核对基线'} · <code className="select-text">{preview.expectedSha}</code></div>}
+        <ul className="divide-y divide-ao-hairline">{tasks.map(task => <TaskEvidence key={task.id} task={task} />)}</ul>
+      </details>
+      {suggestion && (
+        <section className="rounded-lg bg-ao-subtle p-2">
+          <p className="text-ao-primary">{{ offline: '等待成员上线', dependency: '检查前置交付', evidence: '补充验收证据' }[suggestion.kind]} · {suggestion.reason}</p>
+          <p>受影响任务 {suggestion.affected.join('、') || '待核对'} · 保留成果 {suggestion.preserved.join('、') || '暂无'}</p>
+          {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
+            <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
+              disabled={disabled} className="mt-2 max-w-full min-h-7 bg-ao-surface border border-ao-hairline rounded-md p-1">
+              <option value="">选择改派成员</option>
+              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{a.name}（{a.id}）</option>)}
+            </select>
+          )}
+        </section>
+      )}
+      {pending === preview ? <p role="status">正在提交确认…</p> : decision?.preview === preview ? (
+        <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
+      ) : actions.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {actions.map(action => (
+            <button key={action} type="button" className={action === 'resume' || action === 'publish' ? primary : button}
+              disabled={disabled || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
+              onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
+              {action === 'resume' && reviewOnly ? '仅重新验收' : actionLabels[action]}
+            </button>
+          ))}
+        </div>
+      ) : <p>仅供查看</p>}
+    </article>
+  );
+}
+
+export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?: string }) {
+  const snapshots = useOfficeStore(s => s.recoveries);
+  const error = useOfficeStore(s => s.recoveryError);
+  const refresh = useOfficeStore(s => s.refreshRecoveries);
+  const items = snapshots.filter(item => !runId || runId === 'all' || item.runId === runId);
+  const deliveries = useOfficeStore(s => s.deliveries).filter(d => !runId || runId === 'all' || d.runId === runId);
+  if (!deliveries.length && !items.length && !error) return null;
+  const content = (
+    <div className="space-y-2">
+      {error && (
+        <div role="alert" className="bg-ao-surface rounded-md p-2 text-[12px] text-ao-primary break-words">
+          恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
+        </div>
+      )}
+      <DeliveryBoard rows={deliveries} />
+      {items.map(item => <RecoveryCard key={`${item.sessionId}:${item.runId}:${item.revision}`} preview={item} />)}
+    </div>
+  );
+  if (!flow) return content;
+  return (
+    <details className="absolute top-14 right-12 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
+      <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
+      {content}
+    </details>
+  );
+}

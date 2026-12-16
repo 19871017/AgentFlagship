@@ -37,6 +37,7 @@ import {
   type WsServerEvent,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import {
   MAGPIE_SCENE_IDS,
   type MagpieQuality,
@@ -248,6 +249,7 @@ let wsInstance: WebSocket | null = null;
 let wsReconnectTimer: number | null = null;
 let wsHeartbeatTimer: number | null = null;
 let wsAttempt = 0;
+let sessionRequest = 0;
 
 /** 选取最活跃的线程作为默认聚焦对象 */
 function pickMostActiveThread(threads: ThreadNode[]): string | null {
@@ -277,7 +279,7 @@ function extractLatestLine(chunk: string): string | null {
   return lines.length > 0 ? lines[lines.length - 1] : null;
 }
 
-export interface OfficeStoreState {
+export interface OfficeStoreState extends RecoverySlice {
   bootstrapped: boolean;
   loading: boolean;
   wsStatus: WsConnectionStatus;
@@ -405,7 +407,7 @@ export interface OfficeStoreState {
 
   // 会话与协同指令动作
   createSession: (payload?: CreateSessionRequest) => Promise<void>;
-  switchSession: (sessionId: string) => Promise<void>;
+  switchSession: (sessionId: string, deliveryFocus?: string) => Promise<void>;
   updateActiveSession: (payload: UpdateSessionRequest) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
@@ -464,7 +466,8 @@ function applySessionDetail(
   };
 }
 
-export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
+export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
+  ...createRecoverySlice(set, get, store),
   bootstrapped: false,
   loading: false,
   wsStatus: 'disconnected',
@@ -525,6 +528,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
     set({ loading: true, errorBanner: null });
     try {
       const data = await apiClient.bootstrap();
+      get().resetRecoveries();
       const sessionPatch = applySessionDetail(data.activeSession);
       const nextPolicy = data.routingPolicy ?? get().routingPolicy;
       const nextPool =
@@ -554,6 +558,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
         ...sessionPatch,
       });
 
+      if (get().wsStatus === 'connected') void get().refreshRecoveries();
       // 确保连接 WS 并订阅当前会话
       get().connectWs();
       get().sendWsEvent({
@@ -589,11 +594,13 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
     wsInstance = ws;
 
     ws.onopen = () => {
+      if (wsInstance !== ws) return;
       wsAttempt = 0;
       set({ wsStatus: 'connected' });
       const activeId = get().activeSession?.id;
       if (activeId) {
         ws.send(JSON.stringify({ type: 'SUBSCRIBE_SESSION', sessionId: activeId }));
+        void get().refreshRecoveries();
       }
       if (wsHeartbeatTimer !== null) {
         window.clearInterval(wsHeartbeatTimer);
@@ -609,6 +616,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
     };
 
     ws.onmessage = (evt) => {
+      if (wsInstance !== ws) return;
       try {
         const parsed = JSON.parse(String(evt.data)) as WsServerEvent;
         get().handleWsEvent(parsed);
@@ -618,6 +626,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
     };
 
     ws.onclose = () => {
+      if (wsInstance !== ws) return;
+      get().resetRecoveries();
       if (wsHeartbeatTimer !== null) {
         window.clearInterval(wsHeartbeatTimer);
         wsHeartbeatTimer = null;
@@ -669,11 +679,13 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
           ? state.sessions.map((s) => (s.id === updated.id ? updated : s))
           : [updated, ...state.sessions];
         const isCurrent = state.activeSession?.id === updated.id;
+        if (isCurrent && updated.workspacePath !== state.activeSession?.workspacePath) state.resetRecoveries();
         set({
           sessions,
           activeSession: isCurrent ? updated : state.activeSession,
           workspacePath: isCurrent ? updated.workspacePath : state.workspacePath,
         });
+        if (isCurrent) state.scheduleRecoveryRefresh();
         break;
       }
 
@@ -681,6 +693,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
         if (event.message.sessionId !== state.activeSession?.id) break;
         if (state.messages.some((m) => m.id === event.message.id)) break;
         set({ messages: [...state.messages, event.message] });
+        state.scheduleRecoveryRefresh();
         break;
       }
 
@@ -727,6 +740,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
 
       case 'THREAD_HANDOFF':
       case 'BATCH_REVIEW_UPDATED':
+        if (event.sessionId === state.activeSession?.id) state.scheduleRecoveryRefresh();
         set({ flowEvents: recordFlowEvent(state.flowEvents, event) });
         break;
 
@@ -734,6 +748,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
         const incoming = event.thread;
         if (incoming.sessionId !== state.activeSession?.id) break;
         const prevThread = state.threads.find((t) => t.id === incoming.id);
+        if (prevThread?.status !== incoming.status) state.scheduleRecoveryRefresh();
         const exists = Boolean(prevThread);
         const threads = exists
           ? state.threads.map((t) => (t.id === incoming.id ? incoming : t))
@@ -1121,6 +1136,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
   consumePendingMention: () => set({ pendingMentionInsert: null }),
 
   createSession: async (payload = {}) => {
+    const request = ++sessionRequest;
     try {
       const res = await apiClient.createSession({
         workspacePath: get().workspacePath || undefined,
@@ -1136,10 +1152,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
         detail = await apiClient.getSession(res.session.id);
       }
 
+      if (request !== sessionRequest) return;
       const sessions = [
         detail.session,
         ...get().sessions.filter((s) => s.id !== detail.session.id),
       ];
+      get().resetRecoveries();
       const patch = applySessionDetail(detail);
       set({
         sessions,
@@ -1151,25 +1169,33 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
         ...patch,
       });
       get().sendWsEvent({ type: 'SUBSCRIBE_SESSION', sessionId: detail.session.id });
+      void get().refreshRecoveries();
     } catch (err) {
+      if (request !== sessionRequest) return;
       set({ errorBanner: err instanceof Error ? err.message : '新建会话失败' });
     }
   },
 
-  switchSession: async (sessionId) => {
+  switchSession: async (sessionId, deliveryFocus) => {
+    const request = ++sessionRequest;
     try {
       const detail = await apiClient.getSession(sessionId);
+      if (request !== sessionRequest) return;
+      get().resetRecoveries();
       const patch = applySessionDetail(detail);
       set({
         manualThreadLock: false,
-        selectedRunId: 'latest',
+        selectedRunId: deliveryFocus ?? 'latest',
+        deliveryFocus: deliveryFocus ?? null,
         historyDrawerOpen: false,
         errorBanner: null,
         workspacePath: detail.session.workspacePath,
         ...patch,
       });
       get().sendWsEvent({ type: 'SUBSCRIBE_SESSION', sessionId });
+      void get().refreshRecoveries();
     } catch (err) {
+      if (request !== sessionRequest) return;
       set({ errorBanner: err instanceof Error ? err.message : '切换会话失败' });
     }
   },
@@ -1179,10 +1205,14 @@ export const useOfficeStore = create<OfficeStoreState>((set, get) => ({
     if (!active) return;
     try {
       const updated = await apiClient.updateSession(active.id, payload);
+      if (get().activeSession?.id !== active.id) return;
+      if (updated.workspacePath !== get().activeSession?.workspacePath) get().resetRecoveries();
       set((s) => ({
         activeSession: updated,
+        workspacePath: updated.workspacePath,
         sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item)),
       }));
+      get().scheduleRecoveryRefresh();
     } catch (err) {
       set({ errorBanner: err instanceof Error ? err.message : '更新会话配置失败' });
     }

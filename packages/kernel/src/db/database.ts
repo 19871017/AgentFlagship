@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export const LATEST_SCHEMA_VERSION = 4;
+export const LATEST_SCHEMA_VERSION = 5;
 
 export interface SchemaMigration {
   version: number;
@@ -373,6 +373,25 @@ const SCHEMA_MIGRATIONS: SchemaMigration[] = [
 
         CREATE INDEX IF NOT EXISTS idx_token_telemetry_created
           ON task_token_telemetry(created_at DESC);
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: 'delivery_ledger_and_stage_claims',
+    up(db) {
+      db.exec(`
+        CREATE TABLE delivery_events (
+          run_id TEXT NOT NULL, revision INTEGER NOT NULL, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          phase TEXT NOT NULL, candidate TEXT, reason TEXT NOT NULL, checked_json TEXT NOT NULL, recorded_at INTEGER NOT NULL,
+          PRIMARY KEY(run_id, revision)
+        );
+        CREATE INDEX delivery_check_idx ON delivery_events(session_id, candidate, revision);
+        CREATE TABLE stage_offers (
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          previous_plan_id TEXT NOT NULL, next_plan_id TEXT NOT NULL,
+          PRIMARY KEY(session_id, previous_plan_id)
+        );
       `);
     },
   },

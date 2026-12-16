@@ -1,0 +1,262 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { after, afterEach, beforeEach, test } from 'node:test';
+
+// 只用 Vite 转译实际的客户端、store 和 JSX，不监听端口。请求均在进程内应答。
+const root = fileURLToPath(new URL('../packages/ui/', import.meta.url));
+const ui = createRequire(`${root}package.json`);
+const { createElement } = ui('react');
+const { renderToStaticMarkup } = ui('react-dom/server');
+const { createServer } = await import(`${root}node_modules/vite/dist/node/index.js`);
+const vite = await createServer({
+  root, configFile: false, esbuild: { jsx: 'automatic' },
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true, include: [] },
+});
+after(() => vite.close());
+const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const session = { id: 's/1', workspacePath: '/work' };
+const task = {
+  id: 'B', agentId: 'old', attempts: 1, remaining: 2, title: '前端', status: 'retry',
+  reason: '已停止', worktree: '/work/tmp', files: ['app.ts'], diff: '+<body>',
+};
+const preview = {
+  sessionId: session.id, workspace: session.workspacePath, runId: 'r#1', goal: '设置页',
+  phase: 'INTERRUPTED', revision: 2, expectedSha: 'b'.repeat(40), reason: '上次执行中断',
+  tasks: [{ ...task, id: 'A', title: '接口', status: 'reuse', sha: 'a'.repeat(40) }, task],
+  actions: ['resume', 'end'],
+};
+const suggestion = {
+  kind: 'offline', reason: '原成员离线', taskId: 'B', affected: ['B', 'C'], preserved: ['A'],
+  alternatives: [{ id: 'new', name: '备用成员' }],
+};
+const proposed = { ...preview, actions: ['reassign', 'dismiss'], suggestion };
+const state = store.getState;
+const originalFetch = globalThis.fetch;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+beforeEach(() => {
+  store.setState({ ...store.getInitialState(), activeSession: session, workspacePath: '/work', wsStatus: 'connected' });
+  globalThis.fetch = async () => { throw new Error('未声明的请求'); };
+});
+afterEach(() => { globalThis.fetch = originalFetch; });
+
+test('切换会话后忽略迟到快照和其他工作区、会话的结果', async () => {
+  const first = Promise.withResolvers();
+  const second = { id: 's2', workspacePath: '/work2' };
+  const current = { ...preview, sessionId: 's2', workspace: '/work2' };
+  globalThis.fetch = async url => {
+    if (url === '/api/sessions/s%2F1/recoveries') return first.promise;
+    if (url === '/api/sessions/s2') return Response.json({ session: second, threads: [], messages: [], memories: [] });
+    if (url === '/api/sessions/s2/recoveries') return Response.json([preview, { ...preview, sessionId: 's2' }, current]);
+    throw new Error(url);
+  };
+  const load = state().refreshRecoveries();
+  await state().switchSession('s2');
+  await tick();
+  first.resolve(Response.json([preview]));
+  await load;
+  assert.deepEqual(state().recoveries, [current]);
+});
+
+test('手动核对优先于旧请求，失效的预览无法提交', async () => {
+  const stale = Promise.withResolvers();
+  const updated = { ...preview, revision: 3, actions: ['publish'] };
+  let calls = 0;
+  globalThis.fetch = async () => [Response.json([preview]), stale.promise, Response.json([updated])][calls++];
+  await state().refreshRecoveries();
+  const previous = state().recoveries[0];
+  const checking = state().refreshRecoveries();
+  await state().refreshRecoveries();
+  stale.resolve(Response.json([preview]));
+  await checking;
+  await state().confirmRecovery(previous, 'resume');
+  await state().confirmRecovery(state().recoveries[0], 'resume');
+  assert.equal(calls, 3);
+  assert.deepEqual(state().recoveries, [updated]);
+});
+
+test('跨视图双击只提交一次，确认原修订号、精确 SHA，成功后重新读取', async () => {
+  const requests = [];
+  const pending = Promise.withResolvers();
+  globalThis.fetch = async (url, init) => {
+    if (init.method !== 'POST') return Response.json(requests.length ? [] : [preview]);
+    requests.push({ url, body: JSON.parse(init.body) });
+    return pending.promise;
+  };
+  await state().refreshRecoveries();
+  const item = state().recoveries[0];
+  const posts = [state().confirmRecovery(item, 'resume'), state().confirmRecovery(item, 'end')];
+  pending.resolve(Response.json({ ok: true, duplicate: false }));
+  await Promise.all(posts);
+  assert.equal(requests.length, 1);
+  const { url, body: { idempotencyKey, ...body } } = requests[0];
+  assert.ok(idempotencyKey.length >= 8);
+  assert.equal(url, '/api/sessions/s%2F1/recoveries/r%231');
+  assert.deepEqual(body, { action: 'resume', revision: 2, expectedSha: 'b'.repeat(40) });
+  assert.deepEqual(state().recoveries, []);
+});
+
+test('改派只接受建议内的成员，拒绝建议不携带改派，冲突后刷新', async () => {
+  const requests = [];
+  globalThis.fetch = async (_, init) => {
+    if (init.method !== 'POST') return Response.json([{ ...proposed, expectedSha: '', revision: 2 + requests.length }]);
+    requests.push(JSON.parse(init.body));
+    return Response.json({ error: '快照已变化' }, { status: 409 });
+  };
+  await state().refreshRecoveries();
+  await state().confirmRecovery(state().recoveries[0], 'reassign', 'outsider');
+  await state().confirmRecovery(state().recoveries[0], 'reassign', 'new');
+  assert.equal(state().recoveries[0].revision, 3);
+  assert.match(state().recoveryError, /快照已变化/);
+  await state().confirmRecovery(state().recoveries[0], 'dismiss');
+  assert.deepEqual(requests.map(({ idempotencyKey, ...body }) => body), [
+    { action: 'reassign', revision: 2, expectedSha: '', taskId: 'B', agentId: 'new' },
+    { action: 'dismiss', revision: 3, expectedSha: '', taskId: 'B' },
+  ]);
+});
+
+test('只读现场显示文件和转义的差异，不显示未授权操作', async () => {
+  const { RecoveryCard } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const html = renderToStaticMarkup(createElement(RecoveryCard, { preview: { ...preview, actions: [] } }));
+  for (const text of ['前端', '接口', '/work/tmp', 'app.ts', '+&lt;body&gt;', '重新核对']) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /继续剩余任务|确认合入|保留现场并结束|改派成员/);
+});
+
+test('离线建议展示受影响和保留任务、可选成员，合入需另行确认', async () => {
+  const { RecoveryCard } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const render = item => renderToStaticMarkup(createElement(RecoveryCard, { preview: item }));
+  const html = render(proposed);
+  for (const text of ['原成员离线', 'B、C', '保留', '备用成员', '改派', '不采纳']) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, /继续剩余任务|确认合入/);
+  const publish = render({ ...preview, actions: ['publish'] });
+  assert.match(publish, /合入/);
+  assert.doesNotMatch(publish, /继续剩余任务/);
+});
+
+test('重连拉取快照，合并加载期间的更新，忽略旧连接的迟到结果', async t => {
+  const originalSocket = globalThis.WebSocket;
+  let ws;
+  globalThis.window = {
+    location: { protocol: 'https:', host: 'offline.invalid' },
+    setTimeout: () => 1, setInterval: () => 1, clearTimeout() {}, clearInterval() {},
+  };
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() { ws = this; }
+    send() {}
+  };
+  t.after(() => { ws?.onclose?.(); globalThis.WebSocket = originalSocket; delete globalThis.window; });
+  const stale = Promise.withResolvers();
+  const current = { ...preview, revision: 4 };
+  let reads = 0;
+  globalThis.fetch = async () => ++reads === 1 ? stale.promise : Response.json([current]);
+  state().connectWs();
+  ws.onopen();
+  assert.equal(reads, 1);
+  ws.onclose();
+  state().connectWs();
+  ws.onopen();
+  await tick();
+  stale.resolve(Response.json([preview]));
+  await tick();
+  assert.deepEqual(state().recoveries, [current]);
+  const dispatch = event => ws.onmessage({ data: JSON.stringify(event) });
+  dispatch({ type: 'SESSION_UPDATED', session: { ...session, id: 's2' } });
+  dispatch({ type: 'MESSAGE_ADDED', message: { id: 'msg1', sessionId: session.id } });
+  dispatch({ type: 'THREAD_UPDATED', thread: { id: 'tid', sessionId: session.id, status: 'DONE' } });
+  dispatch({ type: 'SESSION_UPDATED', session });
+  assert.equal(state().recoveryLoading, true);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal(reads, 3);
+  assert.equal(state().recoveryLoading, false);
+});
+
+test('续做确认展示复用提交、重试成员和预算，改派确认展示原成员和拟派成员', async () => {
+  const { RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const render = props => renderToStaticMarkup(createElement(RecoveryConfirmation, props));
+  const resume = render({ preview, action: 'resume' });
+  for (const text of ['接口', '前端', 'old', 'aaaaaaaa', '剩余 2 次', '确认继续']) assert.ok(resume.includes(text), text);
+  assert.doesNotMatch(resume, /确认合入/);
+  const reassign = render({ preview: proposed, action: 'reassign', agentId: 'new' });
+  for (const text of ['old', '备用成员', '确认改派']) assert.ok(reassign.includes(text), text);
+  assert.doesNotMatch(reassign, /确认继续|确认合入/);
+});
+
+test('改派确认解释运行中将立即调度，中断批次仍需确认续做', async () => {
+  const { RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const render = phase => renderToStaticMarkup(createElement(RecoveryConfirmation, {
+    preview: { ...proposed, phase }, action: 'reassign', agentId: 'new',
+  }));
+  assert.match(render('RUNNING'), /立即继续调度/);
+  assert.match(render('INTERRUPTED'), /另行确认续做/);
+});
+
+test('刷新期间不能提交，上次读取失败后清除旧操作', async () => {
+  const check = Promise.withResolvers();
+  let reads = 0;
+  globalThis.fetch = async () => ++reads === 1 ? Response.json([preview]) : check.promise;
+  await state().refreshRecoveries();
+  const item = state().recoveries[0];
+  const pending = state().refreshRecoveries();
+  const post = state().confirmRecovery(item, 'resume');
+  check.resolve(Response.json({ error: '无法核对' }, { status: 500 }));
+  await Promise.all([post, pending]);
+  assert.equal(reads, 2);
+  assert.deepEqual(state().recoveries, []);
+  assert.match(state().recoveryError, /无法核对/);
+});
+
+test('同一批次未变化时保留确认，修订号相同但可选成员变化时废止旧确认', async () => {
+  let next = proposed;
+  globalThis.fetch = async () => Response.json([next]);
+  await state().refreshRecoveries();
+  const initial = state().recoveries[0];
+  await state().refreshRecoveries();
+  assert.equal(state().recoveries[0], initial);
+  next = { ...proposed, suggestion: { ...suggestion, alternatives: [] } };
+  await state().refreshRecoveries();
+  assert.notEqual(state().recoveries[0], initial);
+});
+
+test('快速切换时最后选择生效，旧会话已提交的结果不能刷新新会话', async () => {
+  const first = Promise.withResolvers();
+  const post = Promise.withResolvers();
+  const second = { id: 's2', workspacePath: '/work2' };
+  const current = { ...preview, sessionId: 's2', workspace: '/work2' };
+  let reads = 0;
+  globalThis.fetch = async (url, init) => {
+    if (init.method === 'POST') return post.promise;
+    if (url === '/api/sessions/s%2F1/recoveries') return Response.json([preview]);
+    if (url === '/api/sessions/s%2F1') return first.promise;
+    if (url === '/api/sessions/s2') return Response.json({ session: second, messages: [], threads: [], memories: [] });
+    if (url === '/api/sessions/s2/recoveries') { reads++; return Response.json([current]); }
+    throw new Error(url);
+  };
+  await state().refreshRecoveries();
+  const submission = state().confirmRecovery(state().recoveries[0], 'end');
+  const switching = state().switchSession(session.id);
+  await state().switchSession('s2');
+  await tick();
+  first.resolve(Response.json({ session, messages: [], threads: [], memories: [] }));
+  post.resolve(Response.json({ error: '过期' }, { status: 409 }));
+  await Promise.all([switching, submission]);
+  assert.equal(reads, 1);
+  assert.deepEqual(state().recoveries, [current]);
+  assert.equal(state().recoveryError, null);
+});
+
+test('交付快照按会话、批次、修订去重，迟到快照不回退已合入状态',async()=>{
+  const merged = {sessionId:session.id,runId:'run_plan_1',reason:'MERGED',revision:8};
+  const pending = {...merged,reason:'AWAITING_MERGE',revision:5};
+  let deliveries = [pending,merged,pending,{...merged,sessionId:'other'}];
+  globalThis.fetch = async ()=>Response.json({recoveries:[],deliveries});
+  await state().refreshRecoveries();
+  assert.deepEqual(state().deliveries,[merged]);
+  deliveries = [pending];
+  await state().refreshRecoveries();
+  assert.deepEqual(state().deliveries,[merged]);
+  state().resetRecoveries();
+  assert.deepEqual(state().deliveries,[]);
+});
