@@ -1,3 +1,4 @@
+import { verifyVersion } from '../../../scripts/verify-version.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,10 +12,6 @@ const bundleKernelDir = path.join(bundleDir, 'kernel');
 const bundleUiDir = path.join(bundleDir, 'ui');
 const iconPath = path.join(desktopDir, 'build', 'icon.png');
 
-function readJson(relativePath) {
-  return JSON.parse(fs.readFileSync(relativePath, 'utf8'));
-}
-
 function run(cmd, args, cwd = repoRoot) {
   console.log(`[prepare-bundle] > ${cmd} ${args.join(' ')}`);
   execFileSync(cmd, args, {
@@ -22,6 +19,8 @@ function run(cmd, args, cwd = repoRoot) {
     stdio: 'inherit',
   });
 }
+
+const { version, channel } = verifyVersion(repoRoot);
 
 // 1. 如尚未生成高清应用图标则自动生成
 if (!fs.existsSync(iconPath)) {
@@ -35,7 +34,7 @@ run('pnpm', ['--filter', '@agent-office/ui', 'build']);
 run('pnpm', ['--filter', '@agent-office/desktop', 'build']);
 
 // 3. 写入可追溯的构建信息（版本、构建时间、Git commit、更新通道）
-const rootPkg = readJson(path.join(repoRoot, 'package.json'));
+
 let gitCommit = 'unknown';
 try {
   gitCommit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
@@ -47,10 +46,10 @@ try {
   // 非 Git 导出目录也能完成打包
 }
 const buildInfo = {
-  version: rootPkg.version,
+  version,
   buildTime: new Date().toISOString(),
   gitCommit,
-  channel: 'dev',
+  channel,
 };
 fs.writeFileSync(
   path.join(repoRoot, 'packages', 'ui', 'dist', 'build-info.json'),

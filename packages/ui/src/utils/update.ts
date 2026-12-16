@@ -5,6 +5,8 @@ export interface GithubReleaseAsset {
 
 export interface GithubRelease {
   tag_name?: string;
+  draft?: boolean;
+  prerelease?: boolean;
   name?: string;
   html_url?: string;
   body?: string;
@@ -26,6 +28,7 @@ export type AppUpdateStatus =
   | 'idle'
   | 'checking'
   | 'update-available'
+  | 'ahead'
   | 'up-to-date'
   | 'error';
 
@@ -82,19 +85,18 @@ export function compareAppVersions(a: string, b: string): number {
   return preA.localeCompare(preB,'en',{numeric:true});
 }
 
-function isMacArtifact(name: string): boolean {
-  return (
-    /mac|darwin|osx|apple|arm64|aarch64|x64|x86_64/i.test(name) && /\.dmg$/i.test(name)
-  );
-}
-
-function pickDownloadUrl(release: GithubRelease, platform: string): string | null {
+// Only offer a direct download for the matching desktop build. Otherwise use the release page.
+function pickDownloadUrl(release: GithubRelease, platform: string, arch?: string): string | null {
   const assets = release.assets ?? [];
-  const preferred =
-    platform === 'darwin'
-      ? assets.find((asset) => isMacArtifact(asset.name))
-      : assets.find((asset) => /\.(dmg|zip|exe|msi|AppImage)$/i.test(asset.name));
-  return preferred?.browser_download_url ?? null;
+  if (platform === 'darwin' || platform === 'macos') {
+    const dmgs = assets.filter(a => /[.]dmg$/i.test(a.name));
+    const cpu = arch === 'x64' ? /[-_.](x64|x86_64)[-_.]/i
+      : arch === 'arm64' ? /[-_.](arm64|aarch64)[-_.]/i : null;
+    const preferred = (cpu && dmgs.find(a => cpu.test(a.name)))
+      ?? dmgs.find(a => /[-_.]universal[-_.]/i.test(a.name));
+    return preferred?.browser_download_url ?? null;
+  }
+  return null;
 }
 
 interface FetchLikeResponse {
@@ -106,6 +108,7 @@ interface FetchLikeResponse {
 export async function checkForAppUpdate(config: {
   currentVersion: string;
   platform: string;
+  arch?: string;
   fetchImpl?: (url: string) => Promise<FetchLikeResponse>;
 }): Promise<AppUpdateCheckResult> {
   const fetchImpl =
@@ -121,18 +124,20 @@ export async function checkForAppUpdate(config: {
       throw new Error('更新服务未返回版本号');
     }
     const version = normalizeAppVersion(raw.tag_name);
+    if (raw.draft || raw.prerelease || !/^(0|[1-9]\d*)[.](0|[1-9]\d*)[.](0|[1-9]\d*)$/.test(version)) {
+      throw new Error('更新服务未返回有效的正式版本');
+    }
     const latest: AppReleaseInfo = {
       version,
       displayVersion: version,
       releaseName: raw.name || raw.tag_name,
       releaseUrl: raw.html_url || 'https://github.com/19871017/agent-office/releases/latest',
-      downloadUrl: pickDownloadUrl(raw, config.platform),
+      downloadUrl: pickDownloadUrl(raw, config.platform, config.arch),
       notes: raw.body || '暂无更新说明',
       publishedAt: raw.published_at ?? null,
     };
-    return compareAppVersions(version, config.currentVersion) > 0
-      ? { status: 'update-available', latest, error: null }
-      : { status: 'up-to-date', latest, error: null };
+    const order = compareAppVersions(version, config.currentVersion);
+    return { status: order > 0 ? 'update-available' : order < 0 ? 'ahead' : 'up-to-date', latest, error: null };
   } catch (error) {
     return {
       status: 'error',
