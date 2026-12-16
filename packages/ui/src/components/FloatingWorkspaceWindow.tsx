@@ -13,9 +13,12 @@ import {
 } from 'lucide-react';
 import { type ViewMode, useOfficeStore } from '../store/useOfficeStore';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
-import { Flow2DView } from './Flow2DView';
-import { Office3DView } from './Office3DView';
+import { deferredPanel } from './DeferredPanel';
+
 import { OfficeDirectoryView } from './OfficeDirectoryView';
+
+const Flow2DView = deferredPanel('任务拓扑', () => import('./Flow2DView').then(m=>m.Flow2DView));
+const Office3DView = deferredPanel('办公室', () => import('./Office3DView').then(m=>m.Office3DView));
 
 const FLOAT_VIEW_TABS: ReadonlyArray<{
   key: ViewMode;

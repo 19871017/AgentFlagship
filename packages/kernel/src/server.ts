@@ -1565,12 +1565,23 @@ export async function startKernelServer(options?: {
   wss.on('connection', (socket: WebSocket) => {
     const clientCtx: WsClientContext = { socket };
     wsClients.add(clientCtx);
+    let resumed = false;
 
     socket.on('message', (raw) => {
       try {
         const parsed = JSON.parse(raw.toString('utf8')) as WsClientEvent;
         if (parsed.type === 'SUBSCRIBE_SESSION') {
+          if (typeof parsed.sessionId !== 'string' || !parsed.sessionId) return;
           clientCtx.subscribedSessionId = parsed.sessionId;
+          // A snapshot on this socket precedes subsequent live changes. Never broadcast it to other windows.
+          // Only the first reconnect subscription may request it; heartbeats remain cheap.
+          if (parsed.resume === true && !resumed) {
+            resumed = true;
+            const sessionId = parsed.sessionId;
+            const detail = repo.getSessionDetail(sessionId);
+            const event: WsServerEvent = { type:'SESSION_RESUMED', sessionId, detail };
+            socket.send(JSON.stringify(event));
+          }
         } else if (parsed.type === 'PTY_INPUT') {
           orchestrator.handlePtyInput(parsed.threadId, parsed.data);
         } else if (parsed.type === 'PTY_RESIZE') {

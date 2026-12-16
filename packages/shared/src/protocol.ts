@@ -399,6 +399,7 @@ export interface BootstrapPayload {
  * 服务端推送至前端的 WebSocket 事件联合类型
  */
 export type WsServerEvent =
+  | { type: 'SESSION_RESUMED'; sessionId: string; detail: SessionDetail | null }
   | { type: 'THREAD_HANDOFF'; sessionId: string; runId: string; fromThreadId: string; toThreadId: string; timestamp: number }
   | { type: 'BATCH_REVIEW_UPDATED'; sessionId: string; runId: string; status: 'REVIEWING' | 'PASSED' | 'FAILED' | 'NEEDS_REWORK'; reason?: string; timestamp: number }
   | { type: 'SESSION_UPDATED'; session: SessionSummary }
@@ -433,7 +434,7 @@ export type WsServerEvent =
  * 前端发送至服务端的 WebSocket 指令联合类型
  */
 export type WsClientEvent =
-  | { type: 'SUBSCRIBE_SESSION'; sessionId: string }
+  | { type: 'SUBSCRIBE_SESSION'; sessionId: string; resume?: boolean }
   | { type: 'PTY_INPUT'; threadId: string; data: string }
   | { type: 'PTY_RESIZE'; threadId: string; cols: number; rows: number };
 

@@ -1528,7 +1528,7 @@ const UpdateTab: React.FC = () => {
   });
   const [checking, setChecking] = useState(false);
   const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
-  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.5.0-beta.4'));
+  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.5.0-rc.1'));
 
   useEffect(() => {
     let cancelled = false;

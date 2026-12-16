@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.0-beta.4 候选版
+# AgentFlagship · v1.5.0-rc.1 候选版
 
-[v1.5.0 Beta 4 版本说明](./docs/releases/v1.5.0-beta.4.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.5.0 RC 1 版本说明](./docs/releases/v1.5.0-rc.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -23,6 +23,10 @@
   ```
 
 ---
+
+## v1.5.0-rc.1 · 断线后补齐当前会话
+
+连接恢复时补齐离线期间已保存的消息和任务状态，保留输入框草稿。监视栏、设置和拓扑等面板改为按需加载。[查看实测数据、真实 CLI 联调范围及升级注意事项](./docs/releases/v1.5.0-rc.1.md)
 
 ## v1.5.0-beta.4 · 让项目实绩参与下一次派工
 
