@@ -35,6 +35,7 @@ assert.ok(compareAppVersions('1.0.0', '1.0.1') < 0);
 const latestRelease = await checkForAppUpdate({
   currentVersion: '1.0.0',
   platform: 'darwin',
+  arch: 'arm64',
   fetchImpl: async () => ({
     ok: true,
     status: 200,
@@ -60,6 +61,7 @@ assert.match(latestRelease.latest?.downloadUrl ?? '', /\.dmg$/);
 const currentRelease = await checkForAppUpdate({
   currentVersion: '1.0.2',
   platform: 'darwin',
+  arch: 'arm64',
   fetchImpl: async () => ({
     ok: true,
     status: 200,

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -50,6 +50,7 @@ import { DispatchAdvice } from './DispatchAdvice';
 import type { DispatchSelection } from '@agent-office/shared';
 import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { historyWindow, HISTORY_PAGE_SIZE } from '../utils/historyWindow';
 import { RecoveryPanel } from './RecoveryPanel';
 import {
   formatBytes,
@@ -1223,7 +1224,7 @@ const PlanApprovalCard: React.FC<{
   };
 
   return (
-    <div className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden shadow-sm">
+    <div data-pending-plan={isPending || undefined} className="bg-ao-surface border border-ao-hairline rounded-lg overflow-hidden shadow-sm">
       <div className="h-[2px] w-full" style={{ backgroundColor: topLineColor }} />
 
       {/* 卡片顶栏：采用弹性换行布局，避免多徽章与右侧操作区在窄宽下重叠或裁切 */}
@@ -1573,23 +1574,45 @@ export const GroupChat: React.FC = () => {
   const hasComposerDraft =
     inputText.trim().length > 0 || pendingAttachments.length > 0;
 
-  const lastMessage = messages[messages.length - 1];
-  const lastMsgStreaming = Boolean(lastMessage?.streaming);
-  const lastMsgContentLen = lastMessage?.content?.length ?? 0;
+  // 主聊天仅保留：我与主 Agent 对话 + 工作任务汇总反馈（过滤子 Agent 接单卡片与内部返工刷屏）
+  const mainChatMessages = useMemo(() => {
+    return messages.filter((msg) => {
+      if (msg.type === 'THREAD_CARD') return false;
+      if (
+        msg.type === 'SYSTEM_EVENT' &&
+        (msg.content.includes('未通过质检') || /触发第\s*\d+\s*次返工/.test(msg.content))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [messages]);
 
-  useEffect(() => {
-    timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length, recoveryCount]);
+  const sessionId = activeSession?.id;
+  const [historyEnd, setHistoryEnd] = useState<string>();
+  const page = useMemo(() => historyWindow(mainChatMessages, historyEnd), [mainChatMessages, historyEnd]);
+  const browsing = page.end < page.total;
+  const followTail = useRef(true);
+  const lastMessage = mainChatMessages.at(-1);
+  const lastMsgContentLen = lastMessage?.streaming ? lastMessage.content.length : 0;
 
-  useEffect(() => {
-    if (!lastMsgStreaming) return;
+  useLayoutEffect(() => {
+    setHistoryEnd(undefined);
+    followTail.current = true;
+  }, [sessionId]);
+
+  useLayoutEffect(() => {
+    if (historyEnd && !browsing) setHistoryEnd(undefined);
     const scroller = timelineScrollRef.current;
     if (!scroller) return;
-    const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    if (distanceFromBottom < 140) {
-      timelineEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
-    }
-  }, [lastMsgStreaming, lastMsgContentLen]);
+    followTail.current = !browsing;
+    scroller.scrollTop = browsing ? 0 : scroller.scrollHeight;
+  }, [historyEnd, browsing, sessionId]);
+
+  useLayoutEffect(() => {
+    const scroller = timelineScrollRef.current;
+    if (!browsing && scroller && followTail.current) scroller.scrollTop = scroller.scrollHeight;
+  }, [browsing, lastMessage?.id, lastMsgContentLen, recoveryCount]);
 
   // 监听来自全局 ⌘K 面板 / 底部栏等外部组件的文本插入事件
   useEffect(() => {
@@ -1830,6 +1853,9 @@ export const GroupChat: React.FC = () => {
         skillName,
         disablePrerequisites: enabledPrerequisiteSkills.length > 0 ? !prerequisitesActive : false,
       });
+      setHistoryEnd(undefined);
+      followTail.current = true;
+      timelineEndRef.current?.scrollIntoView({ block: 'end' });
       setInputText('');
       setCommandMenu(null);
       pendingAttachments.forEach((item) => {
@@ -1924,20 +1950,6 @@ export const GroupChat: React.FC = () => {
     agents.forEach((a) => map.set(a.id, a));
     return map;
   }, [agents]);
-
-  // 主聊天仅保留：我与主 Agent 对话 + 工作任务汇总反馈（过滤子 Agent 接单卡片与内部返工刷屏）
-  const mainChatMessages = useMemo(() => {
-    return messages.filter((msg) => {
-      if (msg.type === 'THREAD_CARD') return false;
-      if (
-        msg.type === 'SYSTEM_EVENT' &&
-        (msg.content.includes('未通过质检') || /触发第\s*\d+\s*次返工/.test(msg.content))
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [messages]);
 
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
   const latestBatch = runBatches[0] ?? null;
@@ -2146,13 +2158,35 @@ export const GroupChat: React.FC = () => {
       </div>
 
       {/* 居中阅读时间轴区（主 Agent 对话 + 工作任务反馈） */}
-      <div ref={timelineScrollRef} className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 sm:px-6">
+      {page.total > HISTORY_PAGE_SIZE && (
+        <nav aria-label="对话历史" className="relative z-10 flex flex-wrap justify-center items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs text-ao-secondary border-b border-ao-hairline">
+          <button type="button" data-testid="history-older" disabled={!page.older}
+            className="text-ao-accent disabled:text-ao-muted disabled:opacity-50" onClick={() => setHistoryEnd(page.older)}>较早一页</button>
+          <span className="font-mono-tabular">{page.start + 1}–{page.end} / {page.total}</span>
+          {browsing && <>
+            <button type="button" data-testid="history-newer" className="text-ao-accent" onClick={() => setHistoryEnd(page.newer)}>较新一页</button>
+            <button type="button" data-testid="history-latest" className="text-ao-accent" onClick={() => setHistoryEnd(undefined)}>
+              回到最新（<span>{page.total - page.end} 条</span>）
+            </button>
+          </>}
+          {page.pending > 0 && <button type="button" data-testid="history-pending"
+            className="rounded bg-amber-500/10 px-2 py-1 text-amber-700 dark:text-amber-300"
+            onClick={() => timelineScrollRef.current?.querySelector('[data-pending-plan]')?.scrollIntoView({ block: 'start' })}>
+            待确认方案 · {page.pending}（跨页保留）
+          </button>}
+        </nav>
+      )}
+      <div ref={timelineScrollRef} className="relative z-10 flex-1 min-h-0 overflow-y-auto px-4 sm:px-6"
+        onScroll={e => {
+          const el = e.currentTarget;
+          followTail.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+        }}>
         <div className="w-full max-w-[840px] mx-auto h-full flex flex-col">
           {isEmptyState ? (
             <div className="flex-1 min-h-[120px]" />
           ) : (
             <div className="py-5 space-y-4">
-              {mainChatMessages.map((msg, msgIndex) => {
+              {page.visible.map((msg, msgIndex) => {
                 // 1. 用户指令条目：右对齐主题色气泡，与左侧 Agent 回复形成清晰「一问一答」视觉分区
                 if (msg.type === 'USER_TEXT') {
                   return (

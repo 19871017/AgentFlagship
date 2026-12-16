@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { version as packageVersion } from '../../../../package.json';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
@@ -1528,7 +1529,7 @@ const UpdateTab: React.FC = () => {
   });
   const [checking, setChecking] = useState(false);
   const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
-  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.5.0-rc.1'));
+  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion(packageVersion));
 
   useEffect(() => {
     let cancelled = false;
@@ -1554,6 +1555,7 @@ const UpdateTab: React.FC = () => {
       const result = await checkForAppUpdate({
         currentVersion,
         platform: getDesktopPlatform(),
+        arch: window.agentOfficeDesktop?.arch,
       });
       setCheckResult(result);
     } finally {
@@ -1563,6 +1565,7 @@ const UpdateTab: React.FC = () => {
 
   const statusLabel = useMemo(() => {
     if (checkResult.status === 'update-available') return '发现新版本';
+    if (checkResult.status === 'ahead') return '安装版本高于最新公开版';
     if (checkResult.status === 'up-to-date') return '已是最新版本';
     if (checkResult.status === 'error') return '检查失败';
     if (checking) return '正在检查…';
@@ -1638,6 +1641,11 @@ const UpdateTab: React.FC = () => {
         </section>
       )}
 
+      {checkResult.status === 'ahead' && checkResult.latest && (
+        <p className="text-[13px] text-ao-secondary">
+          当前 v{currentVersion}，GitHub 最新正式版 v{checkResult.latest.version}。无需降级。
+        </p>
+      )}
       {checkResult.status === 'up-to-date' && checkResult.latest && (
         <section className="rounded-xl border border-ao-hairline bg-ao-surface p-4 flex items-center gap-2 text-[13px] text-ao-secondary">
           <CheckCircle2 className="w-4 h-4 text-emerald-500" />

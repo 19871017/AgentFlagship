@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.0-rc.1 候选版
+# AgentFlagship · v1.5.0 稳定构建
 
-[v1.5.0 RC 1 版本说明](./docs/releases/v1.5.0-rc.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.5.0 版本说明](./docs/releases/v1.5.0.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -16,6 +16,8 @@
 
 ## 完整版桌面程序下载
 
+仓库版本指当前源码，公开安装包以 GitHub Releases 标注的版本为准。
+
 - **macOS (Apple Silicon `arm64`) 完整版安装包**：前往 [GitHub 最新稳定版](https://github.com/19871017/agent-office/releases/latest) 下载该版本的 arm64.dmg，双击打开后将 `AgentFlagship.app` 拖入「应用程序（Applications）」文件夹即可使用。
 - **macOS 首次打开提示说明**：当前个人完整版暂未接入 Apple Developer 商业付费公证签名；如首次启动时系统提示“无法验证开发者”或“已损坏”，在终端执行以下命令移除隔离属性后即可正常打开：
   ```bash
@@ -24,9 +26,9 @@
 
 ---
 
-## v1.5.0-rc.1 · 断线后补齐当前会话
+## v1.5.0 · 长会话翻页，不错过待确认方案
 
-连接恢复时补齐离线期间已保存的消息和任务状态，保留输入框草稿。监视栏、设置和拓扑等面板改为按需加载。[查看实测数据、真实 CLI 联调范围及升级注意事项](./docs/releases/v1.5.0-rc.1.md)
+按 100 条翻阅历史，保留待确认方案和编辑中的意见。重连补齐消息时不打断旧页阅读。桌面端按系统和架构匹配正式更新。[查看实测数据、真实 CLI 联调范围及升级注意事项](./docs/releases/v1.5.0.md)
 
 ## v1.5.0-beta.4 · 让项目实绩参与下一次派工
 

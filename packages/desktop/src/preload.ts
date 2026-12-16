@@ -17,6 +17,7 @@ const platform: 'macos' | 'windows' | 'linux' =
 
 contextBridge.exposeInMainWorld('agentOfficeDesktop', {
   platform,
+  arch: process.arch,
   selectWorkspaceDirectory: (): Promise<string | null> =>
     ipcRenderer.invoke('desktop:select-workspace'),
   openExternal: (url: string): Promise<void> =>
