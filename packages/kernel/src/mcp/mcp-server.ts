@@ -1,3 +1,4 @@
+import type { PluginRegistry } from './plugin-registry.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -17,6 +18,7 @@ import { getAgentHubRootDir } from '../db/database.js';
 import { appendKernelLog } from '../utils/logger.js';
 
 export interface MatchSkillToolInput {
+  sessionId?: string;
   taskDescription: string;
   explicitSkillName?: string;
   workspacePath?: string;
@@ -101,7 +103,7 @@ export interface GetProjectBlueprintToolInput {
  */
 export interface SupervisorToolHandlers {
   matchAndLoadSkill: (input: MatchSkillToolInput) => Promise<SkillItem | null>;
-  listPrerequisiteSkills?: (role?: 'supervisor' | 'worker', workspacePath?: string) => SkillItem[];
+  listPrerequisiteSkills?: (role?: 'supervisor' | 'worker', workspacePath?: string, sessionId?: string) => SkillItem[];
   proposeExecutionPlan: (input: ProposePlanToolInput) => Promise<PlanPayload>;
   dispatchWorker: (input: DispatchWorkerToolInput) => Promise<ThreadNode>;
   inspectAndVerify: (input: InspectVerifyToolInput) => Promise<ExecutionReceipt>;
@@ -224,7 +226,7 @@ const ProposedTaskSchema = z.object({
 export class AgentOfficeMcpServer {
   readonly mcp: McpServer;
 
-  constructor(private readonly handlers: SupervisorToolHandlers) {
+  constructor(private readonly handlers: SupervisorToolHandlers, private readonly plugins: PluginRegistry) {
     this.mcp = new McpServer({
       name: 'agent-office-supervisor',
       version: '0.4.0',
@@ -239,16 +241,18 @@ export class AgentOfficeMcpServer {
         description:
           '检索 ~/.agenthub/skills/*.md 及当前工作区 .agenthub/skills/*.md 技能库，返回最匹配的 SOP 思考框架与生效中的前置技能。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           task_description: z.string().describe('用户原始任务描述或文档摘要'),
           explicit_skill_name: z.string().optional().describe('用户通过 /skill: 指定加载的技能名称'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('match_and_load_skill',args,async (workspace) => {
         const skill = await this.handlers.matchAndLoadSkill({
+          sessionId:args.session_id,workspacePath:workspace,
           taskDescription: args.task_description,
           explicitSkillName: args.explicit_skill_name,
         });
-        const prerequisites = (this.handlers.listPrerequisiteSkills?.('supervisor') ?? []).map(
+        const prerequisites = (this.handlers.listPrerequisiteSkills?.('supervisor',workspace,args.session_id) ?? []).map(
           (p) => ({
             id: p.id,
             name: p.name,
@@ -259,7 +263,7 @@ export class AgentOfficeMcpServer {
         return {
           content: [
             {
-              type: 'text',
+              type: 'text' as const,
               text: JSON.stringify(
                 skill
                   ? {
@@ -280,7 +284,7 @@ export class AgentOfficeMcpServer {
             },
           ],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -295,7 +299,7 @@ export class AgentOfficeMcpServer {
           skill_name: z.string().optional().describe('挂载的 Skill 名称'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('propose_execution_plan',args,async () => {
         const normalizedTasks: ProposedTask[] = args.proposed_tasks.map((t, idx) => ({
           id: t.id || `task_${idx + 1}`,
           agentId: t.agentId,
@@ -314,12 +318,12 @@ export class AgentOfficeMcpServer {
         return {
           content: [
             {
-              type: 'text',
+              type: 'text' as const,
               text: JSON.stringify({ ok: true, planId: plan.planId, status: plan.status }),
             },
           ],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -335,7 +339,7 @@ export class AgentOfficeMcpServer {
           target_files: z.array(z.string()).default([]).describe('目标改动文件路径清单'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('dispatch_worker',args,async () => {
         const thread = await this.handlers.dispatchWorker({
           sessionId: args.session_id,
           agentId: args.agent_id,
@@ -346,7 +350,7 @@ export class AgentOfficeMcpServer {
         return {
           content: [
             {
-              type: 'text',
+              type: 'text' as const,
               text: JSON.stringify({
                 ok: true,
                 threadId: thread.id,
@@ -356,7 +360,7 @@ export class AgentOfficeMcpServer {
             },
           ],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -365,22 +369,23 @@ export class AgentOfficeMcpServer {
         description:
           '子 Agent 执行完成后抓取工作区 git diff 与校验输出；若未达标可触发最多 3 次自动返工，达标则生成验收回执。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           thread_id: z.string().describe('子任务线程 ID'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('inspect_and_verify',args,async () => {
         const receipt = await this.handlers.inspectAndVerify({
           threadId: args.thread_id,
         });
         return {
           content: [
             {
-              type: 'text',
+              type: 'text' as const,
               text: JSON.stringify(receipt, null, 2),
             },
           ],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -390,7 +395,7 @@ export class AgentOfficeMcpServer {
           '从 ~/.agenthub/history.db 全量历史归档中检索早期对话原文（支持 FTS5 全文检索、时间提示如“昨天”“12月6日”及同工作区跨会话检索），用于精确找回被压缩摘要省略的历史记录。',
         inputSchema: {
           query: z.string().describe('检索关键词或核心问题短语，如“a股走势预测”'),
-          session_id: z.string().optional().describe('限定或优先加权的会话 ID'),
+          session_id: z.string().min(1).describe('当前会话 ID'),
           date_hint: z.string().optional().describe('可选日期线索，如“昨天”“昨晚”“前天”“12月6日”'),
           include_cross_session: z
             .boolean()
@@ -400,10 +405,10 @@ export class AgentOfficeMcpServer {
           limit: z.number().int().min(1).max(20).optional().default(8).describe('最多返回条数'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('search_conversation_history',args,async () => {
         if (!this.handlers.searchConversationHistory) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '历史检索处理器未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '历史检索处理器未挂载' }) }],
           };
         }
         const res = await this.handlers.searchConversationHistory({
@@ -414,9 +419,9 @@ export class AgentOfficeMcpServer {
           limit: args.limit,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -425,6 +430,7 @@ export class AgentOfficeMcpServer {
         description:
           '根据 search_conversation_history 返回的 messageId 读取历史对话的完整未截断原文及其前后邻近问答上下文。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           message_id: z.string().describe('目标历史消息 ID'),
           neighbor_radius: z
             .number()
@@ -436,10 +442,10 @@ export class AgentOfficeMcpServer {
             .describe('前后附带的邻近对话条数，默认 1'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('read_history_message',args,async () => {
         if (!this.handlers.readHistoryMessage) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '历史原文读取器未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '历史原文读取器未挂载' }) }],
           };
         }
         const res = await this.handlers.readHistoryMessage({
@@ -447,9 +453,9 @@ export class AgentOfficeMcpServer {
           neighborRadius: args.neighbor_radius,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -458,28 +464,29 @@ export class AgentOfficeMcpServer {
         description:
           '获取工作区增量 AST 代码骨架图（文件路径、核心函数/类/接口签名与精准行号），用于以极低 Token 快速把握项目全貌而不必整文件读取。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           workspace_path: z.string().optional().describe('可选工作区目录，默认当前活跃会话工作区'),
           focus_dir: z.string().optional().describe('聚焦相对子目录，例如 packages/kernel/src/supervisor'),
           query: z.string().optional().describe('按相关性加权的关键词或任务描述'),
           max_chars: z.number().int().min(800).max(20000).optional().default(6000).describe('最大返回字符数'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('get_repo_map',args,async (workspace) => {
         if (!this.handlers.getRepoMap) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '代码骨架索引器未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '代码骨架索引器未挂载' }) }],
           };
         }
         const res = await this.handlers.getRepoMap({
-          workspacePath: args.workspace_path,
+          workspacePath: workspace,
           focusDir: args.focus_dir,
           query: args.query,
           maxChars: args.max_chars,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -488,6 +495,7 @@ export class AgentOfficeMcpServer {
         description:
           '按符号名称、类方法（如 Orchestrator.buildWorkerPrompt）或关键词检索定义所在文件路径、精确起止行号与签名。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           query: z.string().describe('符号名称或检索关键词'),
           workspace_path: z.string().optional().describe('可选工作区目录'),
           kind: z.string().optional().describe('可选符号类型过滤，如 function / class / method / interface / type'),
@@ -495,23 +503,23 @@ export class AgentOfficeMcpServer {
           limit: z.number().int().min(1).max(50).optional().default(15).describe('最多返回条数'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('find_symbol',args,async (workspace) => {
         if (!this.handlers.findSymbol) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '符号检索引擎未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '符号检索引擎未挂载' }) }],
           };
         }
         const res = await this.handlers.findSymbol({
           query: args.query,
-          workspacePath: args.workspace_path,
+          workspacePath: workspace,
           kind: args.kind,
           filePrefix: args.file_prefix,
           limit: args.limit,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -520,6 +528,7 @@ export class AgentOfficeMcpServer {
         description:
           '精准读取指定文件中目标函数/类/接口本身或起止行号范围内的带行号源码切片（避免读取整文件浪费 Token）。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           file_path: z.string().describe('相对工作区的文件路径'),
           symbol_name: z.string().optional().describe('目标符号名称（如 buildWorkerPrompt 或 Orchestrator.buildWorkerPrompt）'),
           start_line: z.number().int().min(1).optional().describe('若不按符号名定位，可指定起始行号（1-based）'),
@@ -528,10 +537,10 @@ export class AgentOfficeMcpServer {
           workspace_path: z.string().optional().describe('可选工作区目录'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('read_symbol_body',args,async (workspace) => {
         if (!this.handlers.readSymbolBody) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '源码切片读取器未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '源码切片读取器未挂载' }) }],
           };
         }
         const res = await this.handlers.readSymbolBody({
@@ -540,12 +549,12 @@ export class AgentOfficeMcpServer {
           startLine: args.start_line,
           endLine: args.end_line,
           contextLines: args.context_lines,
-          workspacePath: args.workspace_path,
+          workspacePath: workspace,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -554,26 +563,27 @@ export class AgentOfficeMcpServer {
         description:
           '查找某个符号在工作区中的全部定义位置、模块 import 依赖边及各处引用行号与代码片段。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           symbol_name: z.string().describe('精确符号名，例如 initDatabase 或 buildWorkerPrompt'),
           workspace_path: z.string().optional().describe('可选工作区目录'),
           limit: z.number().int().min(1).max(80).optional().default(30).describe('最多返回引用条数'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('find_references',args,async (workspace) => {
         if (!this.handlers.findReferences) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '引用分析器未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '引用分析器未挂载' }) }],
           };
         }
         const res = await this.handlers.findReferences({
           symbolName: args.symbol_name,
-          workspacePath: args.workspace_path,
+          workspacePath: workspace,
           limit: args.limit,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
 
     this.mcp.registerTool(
@@ -582,24 +592,25 @@ export class AgentOfficeMcpServer {
         description:
           '获取工作区持久化项目架构蓝图（技术栈、包管理器、标准 build/typecheck/test/dev 脚本、模块目录入口及已置顶工程避坑规范）。',
         inputSchema: {
+          session_id: z.string().min(1).describe('调用所归属的当前会话 ID'),
           workspace_path: z.string().optional().describe('可选工作区目录，默认当前活跃会话工作区'),
           force: z.boolean().optional().default(false).describe('是否强制刷新重构蓝图'),
         },
       },
-      async (args) => {
+      async (args) => this.plugins.invoke('get_project_blueprint',args,async (workspace) => {
         if (!this.handlers.getProjectBlueprint) {
           return {
-            content: [{ type: 'text', text: JSON.stringify({ error: '项目蓝图服务未挂载' }) }],
+            content: [{ type: 'text' as const, text: JSON.stringify({ error: '项目蓝图服务未挂载' }) }],
           };
         }
         const res = await this.handlers.getProjectBlueprint({
-          workspacePath: args.workspace_path,
+          workspacePath: workspace,
           force: args.force,
         });
         return {
-          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }],
         };
-      }
+      })
     );
   }
 

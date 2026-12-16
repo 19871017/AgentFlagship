@@ -1,3 +1,4 @@
+import { PluginRegistry } from './mcp/plugin-registry.js';
 import { teamCatalog, previewTeam } from './supervisor/team.js';
 import fs from 'node:fs';
 import { projectInsights } from './supervisor/project-insights.js';
@@ -218,6 +219,7 @@ export async function startKernelServer(options?: {
   const worktreeManager = new WorktreeManager();
   const providerRouter = new ProviderRouter(uploadManager);
   const skillManager = new SkillManager();
+  const plugins = new PluginRegistry(db,repo,skillManager);
   const cliInstaller = new CliInstaller(scanner, ptyManager);
   const localRelayScanner = new LocalRelayScanner();
 
@@ -264,13 +266,13 @@ export async function startKernelServer(options?: {
     ptyManager,
     worktreeManager,
     providerRouter,
-    skillManager,
+    skillManager, plugins,
     broadcast,
     getSupervisorMcpConfigPath: () => supervisorMcpConfigPath,
   });
 
   await orchestrator.reconcileRuns();
-  const mcpServer = new AgentOfficeMcpServer(orchestrator);
+  const mcpServer = new AgentOfficeMcpServer(orchestrator,plugins);
   if (options?.mcpEntryPath) {
     supervisorMcpConfigPath = mcpServer.ensureSupervisorMcpConfigFile(options.mcpEntryPath);
   }
@@ -432,14 +434,18 @@ export async function startKernelServer(options?: {
   // 会话管理 (Sessions)
   // ==========================================================================
 
+  const withPluginUsage=(board:ReturnType<ProjectWorkbench['overview']>)=>{
+    for (const card of board.projects) card.pluginUsage=plugins.usage(card.path);
+    return board;
+  };
   app.get('/api/workbench', (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json(workbench.overview());
+    return c.json(withPluginUsage(workbench.overview()));
   });
   app.patch('/api/workbench', async (c) => {
     const action = actionSchema.safeParse(await c.req.json().catch(() => null));
     if (!action.success) return errorJson(c, 400, '工作台操作无效');
-    try { return c.json(workbench.change(action.data)); }
+    try { return c.json(withPluginUsage(workbench.change(action.data))); }
     catch (err) { return errorJson(c, 409, err instanceof Error ? err.message : '无法更新标签'); }
   });
   app.get('/api/sessions/:id/draft', (c) => {
@@ -551,6 +557,10 @@ export async function startKernelServer(options?: {
     }
     if (!repo.getSessionById(sessionId)) {
       return errorJson(c, 404, '会话不存在', 'SESSION_NOT_FOUND');
+    }
+    const explicit=body.skillName?.trim() || body.content.match(/\/skill:([^\s]+)/i)?.[1];
+    if (explicit && !skillManager.matchAndLoadSkill('',explicit,repo.getSessionById(sessionId)!.workspacePath)) {
+      return errorJson(c,409,'本项目未启用该技能，请在 Skill / MCP 核对授权。');
     }
     const message = await orchestrator.handleUserMessage(sessionId, body);
     return c.json({ message }, 201);
@@ -810,6 +820,24 @@ export async function startKernelServer(options?: {
   // ==========================================================================
   // Skill 技能库管理
   // ==========================================================================
+
+  app.get('/api/sessions/:id/enabled-skills', c => {
+    const session=repo.getSessionById(c.req.param('id'));
+    if(!session)return errorJson(c,404,'会话不存在');
+    c.header('Cache-Control','no-store');
+    return c.json({skills:skillManager.listSkills(session.workspacePath).filter(s=>s.enabled).map(s=>({...s,content:''}))});
+  });
+  app.get('/api/sessions/:id/plugins', c => {
+    const id=c.req.param('id');
+    if (!repo.getSessionById(id)) return errorJson(c,404,'会话不存在');
+    c.header('Cache-Control','no-store');
+    return c.json(plugins.catalog(id));
+  });
+  app.patch('/api/sessions/:id/plugins', async c => {
+    const body:unknown=await c.req.json().catch(()=>null);
+    try { return c.json(plugins.change(c.req.param('id'),body)); }
+    catch(err) { return errorJson(c,409,err instanceof Error?err.message:'权限变更失败'); }
+  });
 
   app.get('/api/skills', (c) => {
     return c.json({ skills: skillManager.listSkills() });

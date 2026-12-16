@@ -253,15 +253,16 @@ export async function orchestrateUserDirective(this: Port,
     }
 
     const explicitSkill = parsed.explicitSkillName
-      ? await this.matchAndLoadSkill({
+      ? await this.matchAndLoadSkill({ sessionId,
           taskDescription: parsed.cleanContent,
           explicitSkillName: parsed.explicitSkillName,
           workspacePath: session.workspacePath,
         })
       : null;
+    if (parsed.explicitSkillName && !explicitSkill) throw new Error('技能不可用，已停止本次点名。');
     const directPrerequisites =
       !parsed.disablePrerequisites && (initialAssessment.level !== 'low' || Boolean(explicitSkill))
-        ? this.listPrerequisiteSkills('worker', session.workspacePath).filter(
+        ? this.listPrerequisiteSkills('worker', session.workspacePath, sessionId).filter(
             (s) => s.id !== explicitSkill?.id
           )
         : [];
@@ -291,12 +292,13 @@ export async function orchestrateUserDirective(this: Port,
 
   // 2. 皇冠主控规划流程（启用分层成本路由时，主控强制优先最强的思考旗舰模型）
   const supervisorId = session.supervisorAgentId;
-  const matchedSkill = await this.matchAndLoadSkill({
+  const matchedSkill = await this.matchAndLoadSkill({ sessionId,
     taskDescription: parsed.cleanContent,
     explicitSkillName: parsed.explicitSkillName,
     workspacePath: session.workspacePath,
   });
 
+  if (parsed.explicitSkillName && !matchedSkill) throw new Error('技能不可用，已停止本次点名。');
   const policy = this.deps.repo.getModelRoutingPolicy();
   const providers = this.deps.repo.listProviders(true);
   const availableAgents = this.getAgents(supervisorId);
@@ -487,7 +489,7 @@ export async function orchestrateUserDirective(this: Port,
   const effectivePrerequisites =
     !parsed.disablePrerequisites &&
     (finalAssessment.level !== 'low' || Boolean(matchedSkill) || Boolean(parsed.explicitSkillName))
-      ? this.listPrerequisiteSkills('supervisor', session.workspacePath).filter(
+      ? this.listPrerequisiteSkills('supervisor', session.workspacePath, sessionId).filter(
           (s) => s.id !== matchedSkill?.id
         )
       : [];

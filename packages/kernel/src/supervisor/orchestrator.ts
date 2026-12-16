@@ -143,12 +143,16 @@ export class Orchestrator implements SupervisorToolHandlers {
     return context.broadcastAgentsUpdated.call(this.ports, sessionId);
   }
 
-  matchAndLoadSkill(input: MatchSkillToolInput): Promise<SkillItem | null> {
-    return context.matchAndLoadSkill.call(this.ports, input);
+  async matchAndLoadSkill(input: MatchSkillToolInput): Promise<SkillItem | null> {
+    const result=await context.matchAndLoadSkill.call(this.ports,input);
+    if (result && input.sessionId) this.deps.plugins?.recordSkill(input.sessionId,result);
+    return result;
   }
 
-  listPrerequisiteSkills(role?: 'supervisor' | 'worker', workspacePath?: string): SkillItem[] {
-    return context.listPrerequisiteSkills.call(this.ports, role, workspacePath);
+  listPrerequisiteSkills(role?: 'supervisor' | 'worker', workspacePath?: string, sessionId?: string): SkillItem[] {
+    const skills=context.listPrerequisiteSkills.call(this.ports,role,workspacePath);
+    if (sessionId) for(const skill of skills) this.deps.plugins?.recordSkill(sessionId,skill);
+    return skills;
   }
 
   private buildSessionMemoryBlock(

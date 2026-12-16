@@ -10,6 +10,7 @@ export interface ProjectCard {
   returned: number;
   approvals: { sessionId: string; planId: string; messageId: string }[];
   merges: { sessionId: string; runId: string; candidate?: string }[];
+  pluginUsage?: { calls:number; denied:number; failures:number; elapsedMs:number; outputBytes:number };
   usage: Omit<CallSummary, 'rows'> & { calls: number; runsWithoutUsage: number };
 }
 export interface Workbench {

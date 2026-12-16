@@ -100,6 +100,8 @@ export function ProjectWorkbench() {
           <p className="text-ao-secondary break-all select-text">{p.path}</p>
           <p className="text-ao-secondary">{p.activeRuns} 轮运行中 · 已回传 {p.returned}/{p.tasks} 项任务</p>
           <Usage usage={p.usage}/>
+          {p.pluginUsage && p.pluginUsage.calls + p.pluginUsage.denied > 0 &&
+            <p className="text-ao-muted text-xs">插件 · 调用 {p.pluginUsage.calls} · 失败 {p.pluginUsage.failures} · 拒绝 {p.pluginUsage.denied} · {p.pluginUsage.elapsedMs} ms · 返回 {p.pluginUsage.outputBytes} B</p>}
           {p.approvals.map(item => <button key={item.messageId} type="button" data-testid="open-approval" onClick={() => go(item.sessionId,undefined,item.messageId)}
             className="block text-left truncate w-full p-2 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">待确认 → {title(item.sessionId)} · {item.planId.slice(-8)}</button>)}
           {p.merges.map(item => <button key={item.runId} type="button" data-testid="open-merge" onClick={() => go(item.sessionId,item.runId)}

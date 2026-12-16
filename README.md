@@ -1,10 +1,12 @@
-# AgentFlagship · v1.8.0 桌面版
+# AgentFlagship · v1.9.0 桌面版
 
 **一个项目还在跑，另一个项目等你确认。** 切换标签不用停工，在总览里定位待确认的方案和待合入的提交。每个项目仍由多个本地 CLI 分工作树交付，中断后只接力未完成的部分。
 
-[下载 AgentFlagship-1.8.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.8.0/AgentFlagship-1.8.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.8.0/SHA256SUMS) · [版本说明](./docs/releases/v1.8.0.md) · [English](./README.en.md) · [MIT](./LICENSE)
+[下载 AgentFlagship-1.9.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.9.0/AgentFlagship-1.9.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.9.0/SHA256SUMS) · [版本说明](./docs/releases/v1.9.0.md) · [English](./README.en.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS Apple Silicon · 仅本地 ad hoc 签名，未经 Apple 公证。先核对安装说明和校验值。
+
+[Skill / MCP 插件](./docs/plugins.md) · 升级后每个项目从关闭状态开始。打开「设置 → Skill / MCP」，按需确认权限；禁用后拒绝新调用。
 
 [团队模板](./docs/teams.md) · 保存一次派工选择，下次按当前项目的同角色实绩重新判断。模板能带走分工和验收要求，不能带走授权。
 
@@ -44,7 +46,7 @@ node --test examples/last-seat/seat.test.mjs
 
 ## 安装与升级
 
-下载上面的 DMG 和 SHA256SUMS，放在同一目录运行 `shasum -a 256 -c SHA256SUMS`。确认输出为 `AgentFlagship-1.8.0-arm64.dmg: OK` 才继续。退出旧版，备份 `~/.agenthub/`，打开镜像，把应用拖入「应用程序」。若要降级，请恢复与旧版匹配的备份。
+下载上面的 DMG 和 SHA256SUMS，放在同一目录运行 `shasum -a 256 -c SHA256SUMS`。确认输出为 `AgentFlagship-1.9.0-arm64.dmg: OK` 才继续。退出旧版，备份 `~/.agenthub/`，打开镜像，把应用拖入「应用程序」。若要降级，请恢复与旧版匹配的备份。
 
 - **macOS 首次打开（未使用 Developer ID 签名，未经 Apple 公证）**：个人自用构建不做付费公证。本地 ad hoc 签名不证明开发者身份。只在确认安装包来自本仓库 Release 且 SHA-256 与该版本公布的校验值一致后，才考虑以下操作；没有可核对的校验值、校验失败或怀疑包已损坏时请停止，改从源码构建。如果只是 macOS 隔离提示，确认信任后可仅移除这个应用的隔离属性，不要关闭系统安全检查：
   ```bash

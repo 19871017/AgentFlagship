@@ -1,6 +1,6 @@
 import { kernelFetch } from './session';
 import type {
-  AgentInfo,
+  AgentInfo, PluginCatalog, PluginChange,
   ComposerDraft, Workbench, WorkbenchAction, TeamCatalog, TeamPreview,
   ApiErrorResponse,
   DeliveryReceipt,
@@ -132,6 +132,15 @@ function unwrapSessionDetail(payload: unknown): SessionDetail | null {
  * 严格对齐后端端点契约
  */
 export const apiClient = {
+  enabledSkills(id:string) {
+    return requestJson<{skills:SkillItem[]}>('/api/sessions/'+encodeURIComponent(id)+'/enabled-skills');
+  },
+  plugins(id:string) {
+    return requestJson<PluginCatalog>('/api/sessions/'+encodeURIComponent(id)+'/plugins');
+  },
+  changePlugin(id:string,change:PluginChange) {
+    return requestJson<PluginCatalog>('/api/sessions/'+encodeURIComponent(id)+'/plugins',{method:'PATCH',body:JSON.stringify(change)});
+  },
   teamCatalog(sessionId:string,planId:string) {
     return requestJson<TeamCatalog>('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/teams');
   },

@@ -397,6 +397,7 @@ export interface OrchestratorDeps {
   worktreeManager: WorktreeManager;
   providerRouter: ProviderRouter;
   skillManager: SkillManager;
+  plugins?: import('../mcp/plugin-registry.js').PluginRegistry;
   broadcast: (event: WsServerEvent) => void;
   getSupervisorMcpConfigPath: () => string | undefined;
 }

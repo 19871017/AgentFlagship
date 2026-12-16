@@ -139,3 +139,19 @@ test('workbench cannot silently relocate the active session; a failed edit prese
   const invalid = await fetch(base + '/api/workbench',{method:'PATCH',headers,body:JSON.stringify({type:'delete'})});
   assert.equal(invalid.status,400);
 });
+
+test('plugin HTTP: local approval and revocation propagate to command suggestions and explicit directives',async t=>{
+  const {kernel,base,headers}=await fixture(t);
+  const session=kernel.repo.listSessions()[0];const root=base+'/api/sessions/'+session.id;
+  const url=root+'/plugins';const enabled=async()=> (await (await fetch(root+'/enabled-skills',{headers})).json()).skills;
+  const read=async()=> (await (await fetch(url,{headers})).json()).items;
+  const invoke=()=>fetch(root+'/messages',{headers,method:'POST',body:JSON.stringify({content:'/skill:superpowers example'})});
+  assert.deepEqual(await enabled(),[]);assert.equal((await invoke()).status,409);
+  const item=(await read()).find((s:{kind:string})=>s.kind==='skill');
+  const patch=(enabled:boolean,confirmed:boolean)=>fetch(url,{headers,method:'PATCH',body:JSON.stringify({id:item.id,revision:item.revision,enabled,confirmed})});
+  assert.equal((await patch(true,false)).status,409);assert.deepEqual(await enabled(),[]);
+  assert.equal((await patch(true,true)).status,200);assert.equal((await enabled()).length,1);
+  assert.equal((await enabled())[0].content,'');
+  assert.equal((await patch(false,false)).status,200);assert.deepEqual(await enabled(),[]);
+  assert.equal(kernel.repo.listMessagesBySession(session.id).length,0);
+});

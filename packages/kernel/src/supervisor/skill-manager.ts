@@ -147,6 +147,7 @@ function sanitizeFilename(raw: string): string {
  */
 export class SkillManager {
   private readonly skillsDir: string;
+  projectAccess?: (workspace:string,skill:SkillItem)=>boolean;
 
   constructor(skillsDir?: string) {
     this.skillsDir = skillsDir ?? path.join(getAgentHubRootDir(), 'skills');
@@ -395,6 +396,12 @@ export class SkillManager {
   }
 
   listSkills(workspacePath?: string): SkillItem[] {
+    const rows=this.discover(workspacePath);
+    if (!workspacePath || !this.projectAccess) return rows;
+    return rows.map(s=>({...s,enabled:this.projectAccess!(workspacePath,s)}));
+  }
+
+  discover(workspacePath?: string): SkillItem[] {
     const mergedByFilename = new Map<string, SkillItem>();
     for (const item of this.readSkillsFromDir(this.skillsDir, 'global')) {
       mergedByFilename.set(item.filename.toLowerCase(), item);
@@ -418,6 +425,7 @@ export class SkillManager {
   }
 
   listPrerequisiteSkills(role?: 'supervisor' | 'worker', workspacePath?: string): SkillItem[] {
+    if (this.projectAccess && !workspacePath) return [];
     return this.listSkills(workspacePath).filter((s) => {
       if (!s.enabled || !s.isPrerequisite) return false;
       if (!role) return true;
@@ -441,6 +449,7 @@ export class SkillManager {
       ? existing.filename
       : sanitizeFilename(req.filename || req.name || `skill-${Date.now()}`);
 
+    if (!existing && fs.existsSync(path.join(this.skillsDir,filename))) throw new Error('同名技能已存在，请编辑原有技能');
     const parsedIncoming = this.parseFrontmatter(req.content, req.name);
     const mergedName = req.name.trim() || parsedIncoming.name || path.basename(filename, '.md');
     const mergedDesc = req.description !== undefined ? req.description : parsedIncoming.description ?? '';
@@ -487,6 +496,7 @@ export class SkillManager {
     }
     const filename = sanitizeFilename(req.filename);
     const fallbackName = path.basename(filename, '.md');
+    if (fs.existsSync(path.join(this.skillsDir,filename))) throw new Error('同名技能已存在，请更换文件名或编辑原有技能');
     const parsed = this.parseFrontmatter(req.content, fallbackName);
 
     const fullMarkdown = this.serializeSkillMarkdown({
@@ -526,6 +536,7 @@ export class SkillManager {
     explicitSkillName?: string,
     workspacePath?: string
   ): SkillItem | null {
+    if (this.projectAccess && !workspacePath) return null;
     const skills = this.listSkills(workspacePath);
     if (skills.length === 0) return null;
 
@@ -538,7 +549,7 @@ export class SkillManager {
           s.filename.replace(/\.md$/i, '').toLowerCase() === targetLower ||
           s.id.toLowerCase() === targetLower
       );
-      if (explicitMatch) return explicitMatch;
+      return explicitMatch?.enabled ? explicitMatch : null;
     }
 
     const enabledDomainSkills = skills.filter((s) => s.enabled && !s.isPrerequisite);

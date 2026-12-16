@@ -216,7 +216,7 @@ export async function revisePlan(this: Port, sessionId: string, req: PlanReviseR
   });
   this.broadcastAgentsUpdated(sessionId);
 
-  const matchedSkill = await this.matchAndLoadSkill({
+  const matchedSkill = await this.matchAndLoadSkill({ sessionId,
     taskDescription: `${originalGoal}\n${req.feedback}`,
     explicitSkillName: msg.planPayload.skillName,
     workspacePath: session.workspacePath,
@@ -243,7 +243,7 @@ export async function revisePlan(this: Port, sessionId: string, req: PlanReviseR
   const revisedPrerequisites =
     !prerequisitesDisabled &&
     (revisedAssessment.level !== 'low' || Boolean(matchedSkill) || Boolean(msg.planPayload.skillName))
-      ? this.listPrerequisiteSkills('supervisor', session.workspacePath).filter(
+      ? this.listPrerequisiteSkills('supervisor', session.workspacePath, sessionId).filter(
           (s) => s.id !== matchedSkill?.id
         )
       : [];

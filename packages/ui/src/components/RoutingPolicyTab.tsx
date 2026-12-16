@@ -1,3 +1,4 @@
+import { useEnabledSkills } from '../store/useEnabledSkills';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -112,7 +113,7 @@ function CapabilityMatrix() {
 export const RoutingPolicyTab: React.FC = () => {
   const agents = useOfficeStore((s) => s.agents);
   const providers = useOfficeStore((s) => s.providers);
-  const skills = useOfficeStore((s) => s.skills);
+  const skills = useEnabledSkills();
   const activeSession = useOfficeStore((s) => s.activeSession);
   const routingPolicy = useOfficeStore((s) => s.routingPolicy);
   const refreshRoutingPolicy = useOfficeStore((s) => s.refreshRoutingPolicy);

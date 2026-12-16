@@ -1,3 +1,4 @@
+import { PluginRegistry } from './mcp/plugin-registry.js';
 import path from 'node:path';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,6 +39,7 @@ async function runStdioMcpMode(): Promise<void> {
   const worktreeManager = new WorktreeManager();
   const providerRouter = new ProviderRouter(uploadManager);
   const skillManager = new SkillManager();
+  const plugins = new PluginRegistry(db,repo,skillManager);
 
   const orchestrator = new Orchestrator({
     repo,
@@ -46,14 +48,14 @@ async function runStdioMcpMode(): Promise<void> {
     ptyManager,
     worktreeManager,
     providerRouter,
-    skillManager,
+    skillManager, plugins,
     broadcast: () => {
       // stdio 子进程模式下不向 stdout 输出非 MCP 帧
     },
     getSupervisorMcpConfigPath: () => undefined,
   });
 
-  const mcpServer = new AgentOfficeMcpServer(orchestrator);
+  const mcpServer = new AgentOfficeMcpServer(orchestrator,plugins);
   await mcpServer.connectStdio();
 }
 

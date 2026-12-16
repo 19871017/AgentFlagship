@@ -1,3 +1,4 @@
+import { useEnabledSkills } from '../store/useEnabledSkills';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -57,7 +58,7 @@ export const GroupChat: React.FC = () => {
   const messages = useOfficeStore((s) => s.messages);
   const recoveryCount = useOfficeStore((s) => s.recoveries.length + s.deliveries.length + Number(!!s.recoveryError));
   const threads = useOfficeStore((s) => s.threads);
-  const skills = useOfficeStore((s) => s.skills);
+  const skills = useEnabledSkills();
   const pendingMentionInsert = useOfficeStore((s) => s.pendingMentionInsert);
   const thinkingMode = useOfficeStore((s) => s.thinkingMode);
 

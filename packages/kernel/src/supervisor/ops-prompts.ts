@@ -136,7 +136,7 @@ export function buildWorkerPromptParts(this: Port,
     thinkingLevel !== 'low' &&
     !prerequisitesDisabled &&
     !thread.executionSpec.includes('[前置工程纪律:')
-      ? this.listPrerequisiteSkills('worker', session?.workspacePath)
+      ? this.listPrerequisiteSkills('worker', session?.workspacePath, thread.sessionId)
       : [];
   const prerequisiteHint =
     prerequisiteSkills.length > 0 ? buildWorkerPrerequisiteHint(prerequisiteSkills) : '';

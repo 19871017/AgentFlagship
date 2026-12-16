@@ -1,3 +1,4 @@
+import { useEnabledSkills } from '../store/useEnabledSkills';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -37,7 +38,7 @@ export const CommandPaletteModal: React.FC = () => {
   const agents = useOfficeStore((s) => s.agents);
   const activeSession = useOfficeStore((s) => s.activeSession);
   const threads = useOfficeStore((s) => s.threads);
-  const skills = useOfficeStore((s) => s.skills);
+  const skills = useEnabledSkills();
   const inspectorOpen = useOfficeStore((s) => s.inspectorOpen);
   const themeMode = useOfficeStore((s) => s.themeMode);
 
@@ -141,7 +142,7 @@ export const CommandPaletteModal: React.FC = () => {
         run: () => {
           // 复用 pendingMentionInsert 机制，若为 /skill 需在消费端识别，这里直接触发自定义事件让 GroupChat 插入
           window.dispatchEvent(
-            new CustomEvent('ao:insert-composer-text', { detail: `/skill:${sk.name} ` }),
+            new CustomEvent('ao:insert-composer-text', { detail: '/skill:' + sk.filename.replace(/\.md$/i,'') + ' ' }),
           );
           setCommandPaletteOpen(false);
         },

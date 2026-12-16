@@ -11,3 +11,4 @@ export * from './insights.js';
 export * from './dispatch.js';
 export * from './workbench.js';
 export * from './team.js';
+export * from './plugins.js';

@@ -1,3 +1,5 @@
+import { useEnabledSkills } from '../store/useEnabledSkills';
+import { PluginPanel } from './PluginPanel';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { version as packageVersion } from '../../../../package.json';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -927,6 +929,17 @@ const ProvidersTab: React.FC = () => {
 // ============================================================================
 
 const SkillsTab: React.FC = () => {
+  const id=useOfficeStore(s=>s.activeSession?.id);
+  const [library,setLibrary]=useState(false);
+  return <div className="flex flex-col gap-3 h-full min-w-0">
+    <div className="flex gap-2 text-xs shrink-0">
+      <button type="button" className="rounded-lg border border-ao-hairline px-3 py-2" aria-pressed={!library} onClick={()=>setLibrary(false)}>项目插件权限</button>
+      <button type="button" className="rounded-lg border border-ao-hairline px-3 py-2" aria-pressed={library} onClick={()=>setLibrary(true)}>编辑规范库</button>
+    </div>
+    <div className="min-h-0 flex-1 overflow-y-auto">{library?<SkillLibrary/>:id && <PluginPanel sessionId={id} key={id}/>}</div>
+  </div>;
+};
+const SkillLibrary: React.FC = () => {
   const skills = useOfficeStore((s) => s.skills);
   const upsertSkill = useOfficeStore((s) => s.upsertSkill);
   const deleteSkill = useOfficeStore((s) => s.deleteSkill);
@@ -1461,7 +1474,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     groupLabel: '扩展能力',
     items: [
-      { key: 'skills', label: '技能规范', icon: <Layers className="w-3.5 h-3.5" /> },
+      { key: 'skills', label: 'Skill / MCP', icon: <Layers className="w-3.5 h-3.5" /> },
       { key: 'relays', label: '本地中转', icon: <Network className="w-3.5 h-3.5" /> },
     ],
   },
@@ -1490,8 +1503,8 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
     subtitle: '让主控用最强模型规划拆解，子任务自动优先走免费与经济模型',
   },
   skills: {
-    title: '技能规范 (Skills)',
-    subtitle: '编写或导入团队开发纪律与检查清单，支持通过 /skill 或前置注入自动生效',
+    title: 'Skill / MCP 插件',
+    subtitle: '按项目启用插件、检查权限与回执；规范库中的文件开关不等于授权',
   },
   relays: {
     title: '本地中转网关',
@@ -1675,7 +1688,7 @@ export const SettingsModal: React.FC = () => {
   const themeMode = useOfficeStore((s) => s.themeMode);
   const cliStore = useOfficeStore((s) => s.cliStore);
   const providers = useOfficeStore((s) => s.providers);
-  const skills = useOfficeStore((s) => s.skills);
+  const skills = useEnabledSkills();
   const closeSettings = useOfficeStore((s) => s.closeSettings);
   const setSettingsTab = useOfficeStore((s) => s.setSettingsTab);
   const setThemeMode = useOfficeStore((s) => s.setThemeMode);
