@@ -20,9 +20,10 @@ export interface RecoveryTask {
   files: string[];
   worktree?: string;
   diff?: string;
+  checkpoint?: { agentId: string; exitCode: number };
 }
 export interface RecoverySuggestion {
-  kind: 'offline' | 'dependency' | 'evidence';
+  kind: 'exit' | 'offline' | 'dependency' | 'evidence';
   reason: string;
   taskId?: string;
   affected: string[];

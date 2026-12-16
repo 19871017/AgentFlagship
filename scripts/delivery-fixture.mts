@@ -1,4 +1,4 @@
-// 只对临时 Git 项目和内存库运行；不探测机器上的成员，不调用真实 CLI。
+// 只对临时 Git 项目和内存库运行；不探测机器上的成员，不调用外部模型 CLI。
 import { resolve, join } from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -43,6 +43,36 @@ if(scenario==='ADVICE'){
     plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
       executionSpec:'按照方案交付',role:i?'docs':'implement',writeScope:[id+'.txt'],targetFiles:[id+'.txt'],dependsOn:[]}))}});
+} else if (scenario === 'RELAY') {
+  const git = (...args:string[]) => execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
+  git('init','-q','-b','main'); git('config','user.name','Fixture'); git('config','user.email','demo@example.invalid');
+  writeFileSync(join(workspace,'readme.txt'),'last seat'); git('add','.'); git('commit','-qm','base');
+  // 受控的本地命令走生产 CLI 启动、退出与提示词路径；不连接外部模型服务。
+  for (const id of ['worker1','worker2']) {
+    const command = id==='worker1' ? [
+      'case "$1" in',
+      '  *"[执行单] docs "*) echo DRAFT > docs.txt; exit 17;;',
+      '  *) echo checked > api.txt;;',
+      'esac',
+    ] : [
+      'test -f api.txt && test ! -e docs.txt || exit 21',
+      'case "$1" in *"[断点交接]"*"退出码 17"*"[前置交付 api]"*) ;; *) exit 22;; esac',
+      'case "$1" in *DRAFT*) exit 23;; esac',
+      'echo checked > docs.txt',
+    ];
+    writeFileSync(join(homedir(),id),['#!/bin/sh',...command,'echo 已核对交付文件并完成实际写入。',''].join('\n'),{mode:0o700});
+  }
+  const members = ['worker1','worker2',session.supervisorAgentId].map(id=>({id,displayName:id,name:id,
+    installed:true,kind:'cli',executablePath:join(homedir(),id),isSupervisor:id===session.supervisorAgentId,
+    status:'IDLE',progress:0,modelId:'test-free'}));
+  Object.assign(kernel.orchestrator,{getAgents:()=>members,listPrerequisiteSkills:()=>[]});
+  const tasks=['api','docs'].map((id,i)=>({id,agentId:'worker1',title:i?'编写说明':'实现预约接口',
+    executionSpec:'按要求交付文件',role:'implement' as const,writeScope:[id+'.txt'],targetFiles:[id+'.txt'],
+    dependsOn:i?['api']:[],acceptanceCriteria:['交付 '+id+'.txt']}));
+  const plan=await kernel.orchestrator.proposeExecutionPlan({sessionId:session.id,planMarkdown:'最后一个名额 · 预约接口与说明',proposedTasks:tasks});
+  await kernel.orchestrator.approvePlan(session.id,{planId:plan.planId});
+  for(let i=0;i<300 && !repo.getManagedRun('run_'+plan.planId)?.settled;i++) await new Promise(r=>setTimeout(r,40));
+  if (repo.getManagedRun('run_'+plan.planId)?.phase!=='INTERRUPTED') throw new Error('未进入断点');
 } else if (scenario !== 'EMPTY' && scenario !== 'INSIGHTS') {
   const git = (...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');

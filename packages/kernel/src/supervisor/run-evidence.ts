@@ -15,6 +15,8 @@ export interface RunAttempt {
   after?: string;
   receipt?: string;
   invalidated?: boolean;
+  /** 只记录真实 CLI 退出；成本上限来自当次路由，而不是重启后的成员配置。 */
+  checkpoint?: { kind: 'cli-exit'; model: string; pendingThreadId?: string };
 }
 export interface RunEvidence extends Pick<import('@agent-office/shared').DeliveryReceipt,'preflight'|'coverage'|'impact'> {
   calls?: import('@agent-office/shared').CallEntry[];

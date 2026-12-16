@@ -1,7 +1,7 @@
 import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
 import type { ManagedRunSnapshot } from '../db/repository.js';
 import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
-import { affectedTasks, explainAdjustment, roleMatches } from './run-adjustment.js';
+import { affectedTasks, alternatives, canResumeWith, explainAdjustment, roleMatches } from './run-adjustment.js';
 import { previewDispatch, resolveDispatch } from './dispatch-advice.js';
 import { projectInsights } from './project-insights.js';
 import { hasReview } from './delivery.js';
@@ -1282,7 +1282,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     return thread.receipt;
   }
 
-  private async collectExecutionReceipt(input: InspectVerifyToolInput): Promise<ExecutionReceipt> {
+  private async collectExecutionReceipt(input: InspectVerifyToolInput, checkpoint = false): Promise<ExecutionReceipt> {
     const thread = this.deps.repo.getThreadById(input.threadId);
     if (!thread) {
       throw new Error(`Thread not found: ${input.threadId}`);
@@ -1313,6 +1313,10 @@ export class Orchestrator implements SupervisorToolHandlers {
       isAborted ||
       exitCode !== 0;
 
+    if (checkpoint && !isAborted && exitCode !== 0) {
+      return {status:'FAILED', durationMs, filesChanged:files.length, additions, deletions, files,
+        summary:`CLI 已退出（退出码 ${exitCode}），未交付，已保留现场。`, outputExcerpt, verifiedAt:Date.now()};
+    }
     const envFailureReason = !isAborted
       ? isNonRetryableEnvFailure(exitCode, logs, durationMs)
       : null;
@@ -2448,7 +2452,12 @@ export class Orchestrator implements SupervisorToolHandlers {
 
   private recoveryAgents(supervisor: string): AgentInfo[] {
     const exhausted = this.getActiveExhaustedKeys();
-    return this.getAgents(supervisor).map(agent => {
+    const agents = this.getAgents(supervisor);
+    const policy = this.deps.repo.getModelRoutingPolicy();
+    const limited = new Set(buildRoutingCandidates({agents, providers:[], policy, exhaustedKeys:exhausted})
+      .filter(c=>c.exhausted).map(c=>c.agentId));
+    return agents.map(agent => {
+      if (limited.has(agent.id)) return {...agent, installed:false};
       const key = `${agent.kind}:${agent.id}:${agent.quota?.modelId ?? agent.modelId}`;
       if (exhausted.has(key)) return { ...agent, installed: false };
       if (this.executionSlots.isBusy(agent.id, agent.providerId)) return { ...agent, status: 'RUNNING' as const };
@@ -2461,7 +2470,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     const live = this.runBatches.get(run.runId)?.managed;
     switch (run.phase) {
       case 'RUNNING': return !!live && !live.finalizing && !live.cancelled && !run.dismissed;
-      case 'INTERRUPTED': return !live;
+      case 'INTERRUPTED': return !live || (!!run.settled && !!this.runBatches.get(run.runId)?.feedbackEmitted && !live.cancelled);
       case 'REVIEWED': return !!run.resumed && (!live || !!run.settled);
       case 'PUBLISHED': case 'NO_CHANGES': return !live && !run.settled && run.schemaVersion === 1;
       case 'BLOCKED': case 'NEEDS_REWORK': return !run.dismissed && !!run.review && !run.review.passed;
@@ -2519,9 +2528,22 @@ export class Orchestrator implements SupervisorToolHandlers {
         assertApproved(repo, run);
         assertPolicy(repo, run);
       }
+      if (action === 'resume') {
+        const agents = this.recoveryAgents(session.supervisorAgentId);
+        for (const task of run.tasks ?? []) {
+          const last = run.attempts?.filter(a => a.taskId === task.id).at(-1);
+          const agent = agents.find(a => a.id === run.lockedAgentIds?.[task.id]);
+          if (last?.checkpoint && !canResumeWith(task, agent, last.checkpoint.model)) {
+            throw new Error('接手成员或模型配置已变化，请重新核对');
+          }
+        }
+      }
       if (action === 'reassign') {
-        const selected = this.recoveryAgents(session.supervisorAgentId).find(a => a.id === agentId);
-        if (!selected?.installed || !selected.executablePath || selected.status !== 'IDLE' || selected.kind !== 'cli' ||
+        const task = run.tasks?.find(t => t.id === taskId);
+        const locked = run.lockedAgentIds?.[taskId!];
+        const model = run.attempts?.filter(a => a.taskId === taskId).at(-1)?.checkpoint?.model;
+        const agents = this.recoveryAgents(session.supervisorAgentId);
+        if (!task || !locked || !alternatives(agents, locked, task, model).some(a => a.id === agentId) ||
             (active && live?.states.get(taskId!) !== 'pending')) throw new Error('改派成员或任务状态已变化');
         repo.saveManagedRun(runId, {...run, lockedAgentIds:{...run.lockedAgentIds, [taskId!]:agentId!}});
       } else if (action === 'end') {
@@ -2537,7 +2559,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     });
     if (!claimed) return duplicate;
     if (action === 'dismiss' && live) live.evidence.dismissed = true;
-    if (action === 'reassign' && live) {
+    if (action === 'reassign' && active && live) {
       live.locks.set(taskId!, agentId!);
       this.scheduleManagedRuns();
     }
@@ -2698,6 +2720,11 @@ export class Orchestrator implements SupervisorToolHandlers {
               title: task.title, ...pending, executionSpec: task.executionSpec, targetFiles: task.targetFiles,
               attachments, logSnapshot: '', attempt: (row?.attempts ?? 0)+1, maxAttempts: 3,
             });
+        if (row?.checkpoint) {
+          // 保存排队线程与上一个真实退出的对应关系，重启不能凭空多扣一次尝试。
+          const priorExit = run.evidence.attempts.filter(a => a.taskId === task.id).at(-1);
+          if (priorExit?.checkpoint) priorExit.checkpoint.pendingThreadId = thread.id;
+        }
         run.threads.set(task.id, thread.id);
         batch.threadIds.push(thread.id);
         if (!options?.recovery) this.persistManagedRun(batch, 'PREPARING');
@@ -2828,6 +2855,12 @@ export class Orchestrator implements SupervisorToolHandlers {
         this.scheduleManagedRuns();
         continue;
       }
+      const history = run.evidence?.resumed ? run.evidence.attempts.filter(a => a.taskId === id) : [];
+      const priorExit = history.at(-1);
+      if (priorExit?.checkpoint && !canResumeWith(task, agent, priorExit.checkpoint.model, route.modelId)) {
+        waitForMember('接手成员或实际路由费用档已变化');
+        continue;
+      }
       const release = this.executionSlots.tryAcquire(run.integration!.repository, agent.id, currentPolicy.workerConcurrency, agent.providerId);
       if (!release) continue;
       try {
@@ -2838,6 +2871,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         const contract = [
           `[执行单] ${task.id} · ${task.role ?? '通用'} · ${agent.displayName} · ${route.modelId}`,
           `[本轮目标] ${batch.userGoal}`, `[候选基线] ${base}`,
+          priorExit?.checkpoint ? `[断点交接] 前次成员 ${JSON.stringify(priorExit.agentId.slice(0,80))}，退出码 ${priorExit.exitCode}；本次 ${history.length+1}/3。旧工作树未交付，不得读取或带入草稿；从当前候选和下列已核对的前置交付重新执行。` : '',
           ...(task.dependsOn ?? []).map(dep => {
             const prior = this.deps.repo.getThreadById(run.threads.get(dep) ?? '');
             const sha = run.commits.get(dep);
@@ -2944,13 +2978,28 @@ export class Orchestrator implements SupervisorToolHandlers {
     const threads = batch.threadIds.map(id => this.deps.repo.getThreadById(id)).filter((t): t is ThreadNode => !!t);
     const changed = !!candidate && sha !== candidate.originalHead;
     let keepCandidate = changed;
+    // 仅本轮明确退出且未集成的任务及其未启动下游可以进入接力；不能掩盖其他独立失败。
+    const failed = run.tasks.filter(t => run.states.get(t.id) === 'failed');
+    const exits = failed.filter(t => {
+      const last = run.evidence.attempts.filter(a => a.taskId === t.id).at(-1);
+      return last?.checkpoint && last.threadId === run.threads.get(t.id) && last.receipt === 'FAILED' && !last.after;
+    });
+    const downstream = affectedTasks(run.tasks, exits.map(t=>t.id));
+    const relay = exits.length > 0 && failed.every(t => exits.includes(t) || (downstream.has(t.id) &&
+      !run.evidence.attempts.some(a => a.threadId === run.threads.get(t.id))));
     const candidateLabel = candidate && changed ? `候选分支：\`${candidate.candidateBranch}\`（\`${sha?.slice(0, 12)}\`）。` : '';
     try {
       this.persistManagedRun(batch, 'REVIEWING');
       if (run.cancelled || run.controller.signal.aborted) {
         phase = 'INTERRUPTED';
         result = '本轮已取消，未合入任何候选结果。';
-      } else if (!candidate || !sha || [...run.states.values()].includes('failed')) {
+      } else if (candidate && sha && relay) {
+        phase = 'INTERRUPTED';
+        run.evidence.blockReason = 'WORK_INCOMPLETE';
+        const exhausted = exits.some(t => run.evidence.attempts.filter(a => a.taskId === t.id).length >= 3);
+        result = `${exits.length} 项 CLI 异常退出，已保留候选和未交付的工作树，未自动重试或合入。` +
+          (exhausted ? '有任务已用尽 3 次尝试，请人工核对。' : '请在断点接力中核对后再续做。');
+      } else if (!candidate || !sha || failed.length) {
         run.evidence.blockReason = 'WORK_INCOMPLETE';
         result = '本轮存在未完成或未交付任务，未合入。';
       } else if (!changed) {
@@ -3077,7 +3126,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     // 先保存合入结果，最后才允许删除候选。恢复后的验收需另行确认合入。
     this.persistManagedRun(batch, phase, result);
     const retainForChecks = phase === 'BLOCKED' && run.evidence.blockReason === 'MISSING_DEPENDENCY' && run.evidence.preflight?.eligible && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
-    if (candidate && !retainForChecks && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
+    if (candidate && !(relay && phase === 'INTERRUPTED' && !run.cancelled) && !retainForChecks && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
       appendKernelLog('WARN', 'REVIEW', '候选工作树未清理', err);
       result += `\n\n候选工作树仍保留：\`${candidate.executionPath}\`。`;
     });
@@ -3142,6 +3191,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       sessionId: batch.sessionId, workspace: run.workspace, phase,
       threadIds: batch.threadIds, goal: batch.userGoal,
       workspaceKey:run.workspaceKey, supervisorId:run.supervisorId, allowAutoPublish:run.allowAutoPublish,
+      ...(phase === 'INTERRUPTED' && !run.cancelled && !run.controller.signal.aborted ? {interruptedPhase:'RUNNING'} : {}),
       ...run.evidence, taskThreads: Object.fromEntries(run.threads), lockedAgentIds: Object.fromEntries(run.locks),
       ...(run.integration ? {
         candidateBranch: run.integration.candidateBranch, candidatePath: run.integration.executionPath,
@@ -3445,9 +3495,21 @@ export class Orchestrator implements SupervisorToolHandlers {
         this.emit({ type: 'THREAD_UPDATED', thread: reviewingThread });
       }
 
-      const receipt = await this.collectExecutionReceipt({ threadId });
+      // 不把启动失败时的合成状态、未知退出、用户终止或 API 返回当作 CLI 断点。
+      if (runtime.awaitingExit && !runtime.abortedByUser && attempt.exitCode !== runtime.exitCode) {
+        throw new Error('执行器退出码不一致，已保留现场');
+      }
+      const checkpoint = agent.kind === 'cli' && runtime.awaitingExit === true && !!attempt.exitedAt &&
+        Number.isSafeInteger(runtime.exitCode) && runtime.exitCode !== 0 && !runtime.abortedByUser &&
+        !runtime.abortController.signal.aborted && !run.cancelled && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
+      const receipt = await this.collectExecutionReceipt({ threadId }, checkpoint);
       if (this.shuttingDown) return;
       attempt.receipt = receipt.status;
+      if (checkpoint && receipt.status === 'FAILED' && !runtime.abortedByUser && !run.cancelled) {
+        attempt.checkpoint = {kind:'cli-exit', model:meter.model};
+        run.locks.set(task.id, agent.id);
+        run.evidence.dismissed = false;
+      }
       if (receipt.status === 'NEEDS_REWORK' && !runtime.abortedByUser && thread.attempt < thread.maxAttempts) {
         const retry = this.deps.repo.updateThread(threadId, {
           attempt: thread.attempt + 1, status: 'REWORKING', progress: 20,

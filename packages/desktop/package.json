@@ -1,6 +1,6 @@
 {
   "name": "@agent-office/desktop",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "AgentFlagship 多 Agent 协同旗舰工作站",
