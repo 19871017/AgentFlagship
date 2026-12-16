@@ -598,11 +598,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
     ws.onopen = () => {
       if (wsInstance !== ws) return;
+      const resume = wsAttempt > 0;
       wsAttempt = 0;
       set({ wsStatus: 'connected' });
       const activeId = get().activeSession?.id;
       if (activeId) {
-        ws.send(JSON.stringify({ type: 'SUBSCRIBE_SESSION', sessionId: activeId }));
+        ws.send(JSON.stringify({ type: 'SUBSCRIBE_SESSION', sessionId: activeId, resume }));
         void get().refreshRecoveries();
       }
       if (wsHeartbeatTimer !== null) {
@@ -675,6 +676,28 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
   handleWsEvent: (event) => {
     const state = get();
     switch (event.type) {
+      case 'SESSION_RESUMED': {
+        if (event.sessionId !== state.activeSession?.id) break;
+        const detail = event.detail;
+        if (!detail || detail.session.id !== event.sessionId) {
+          set({errorBanner:'重连后找不到原会话，请切换会话。'});
+          break;
+        }
+        const keepFocus = detail.threads.some(t=>t.id===state.selectedThreadId);
+        const changed = detail.session.workspacePath !== state.workspacePath;
+        if (changed) state.resetRecoveries();
+        const patch = applySessionDetail(detail);
+        set({
+          ...patch,
+          workspacePath:detail.session.workspacePath,
+          sessions:state.sessions.map(s=>s.id===event.sessionId ? detail.session : s),
+          selectedThreadId:keepFocus ? state.selectedThreadId : patch.selectedThreadId,
+          manualThreadLock:keepFocus && state.manualThreadLock,
+          supervisorStreaming:detail.messages.some(m=>m.streaming),
+        });
+        if (changed) void get().refreshRecoveries();
+        break;
+      }
       case 'SESSION_UPDATED': {
         const updated = event.session;
         const exists = state.sessions.some((s) => s.id === updated.id);

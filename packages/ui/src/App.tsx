@@ -9,9 +9,9 @@ import {
 } from './components/FloatingWorkspaceWindow';
 import { GroupChat } from './components/GroupChat';
 import { HistoryDrawer } from './components/HistoryDrawer';
-import { InspectorPane } from './components/InspectorPane';
+import { deferredPanel } from './components/DeferredPanel';
 import { LeftRail } from './components/LeftRail';
-import { SettingsModal } from './components/SettingsModal';
+
 import { TopBar } from './components/TopBar';
 import { WorkStatusFooter } from './components/WorkStatusFooter';
 import { useOfficeStore } from './store/useOfficeStore';
@@ -20,6 +20,17 @@ import {
   isElectronDesktop,
   pickWorkspaceDirectory,
 } from './utils/desktop';
+
+const InspectorPane = deferredPanel('监视栏', () => import('./components/InspectorPane').then(m=>m.InspectorPane));
+const SettingsModal = deferredPanel('设置', () => import('./components/SettingsModal').then(m=>m.SettingsModal));
+
+// Keep the settings shell mounted after first use so its exit animation and state survive.
+function OnDemandSettings() {
+  const open = useOfficeStore(s=>s.settingsModalOpen);
+  const [requested,setRequested] = useState(false);
+  useEffect(()=>{ if (open) setRequested(true); },[open]);
+  return open || requested ? <SettingsModal /> : null;
+}
 
 /**
  * AgentOffice 桌面驾驶舱主布局：
@@ -396,7 +407,7 @@ export const App: React.FC = () => {
       {/* 全局指令面板、抽屉与精密模态框 */}
       <CommandPaletteModal />
       <HistoryDrawer />
-      <SettingsModal />
+      <OnDemandSettings />
       <AttachmentPreviewModal />
     </div>
   );
