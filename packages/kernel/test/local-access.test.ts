@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { WebSocket } from 'ws';
+import { startKernelServer } from '../src/server.js';
+import { CliScanner } from '../src/scanner/cli-scanner.js';
+import { SOCKET_PROTOCOL } from '../src/local-access.js';
+
+async function fixture(t: TestContext) {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'af-access-')));
+  const home = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => {
+    if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    rmSync(root, { recursive: true, force: true });
+  });
+  t.mock.method(CliScanner.prototype, 'scanCliTools', async () => []);
+  const workspace = path.join(root, 'project');
+  mkdirSync(workspace);
+  const kernel = await startKernelServer({ port: 0, workspacePath: workspace, dbPath: ':memory:' });
+  t.after(async () => kernel.close());
+  const base = 'http://127.0.0.1:' + kernel.port;
+  const headers = { Authorization: 'Bearer ' + kernel.sessionToken, Origin: base };
+  return { kernel, base, headers, workspace };
+}
+
+test('HTTP: private health and bootstrap, 401 without session, 403 outside the local origin and host allowlist', async t => {
+  const { kernel, base, headers } = await fixture(t);
+  for (const path of ['/api/health','/api/bootstrap','/api/uploads/test/file','/api/workspace/asset']) {
+    assert.equal((await fetch(base + path)).status, 401);
+  }
+  const health = base + '/api/health';
+  const ok = await fetch(health, { headers });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).ok, true);
+  assert.equal(ok.headers.get('access-control-allow-origin'), base);
+  assert.equal(ok.headers.get('cache-control'), 'no-store');
+  const local = 'http://localhost:' + kernel.port;
+  const preflight = await fetch(health, { method: 'OPTIONS', headers: { Origin: local, 'Access-Control-Request-Method': 'POST' } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), local);
+  assert.match(preflight.headers.get('access-control-allow-headers')!, /Authorization/i);
+  for (const Origin of ['null','https://example.invalid','http://localhost:5173']) {
+    for (const method of ['GET', 'OPTIONS']) {
+      const response = await fetch(health, { method, headers: { ...headers, Origin } });
+      assert.equal(response.status, 403);
+      assert.equal(response.headers.get('access-control-allow-origin'), null);
+    }
+  }
+  const denied = await kernel.app.request(health, { headers: { ...headers, Host:'example.invalid' } });
+  assert.equal(denied.status, 403);
+  assert.equal((await fetch(health, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+});
+
+test('sessions are distinct per kernel and cannot be reused between instances', async t => {
+  const first = await fixture(t);
+  const second = await fixture(t);
+  assert.ok(first.kernel.sessionToken !== second.kernel.sessionToken);
+  assert.equal((await fetch(second.base + '/api/health', { headers: { Authorization: first.headers.Authorization } })).status, 401);
+});
+
+test('WS: origin and session required before upgrade; only public protocol returned', async t => {
+  const { kernel, base } = await fixture(t);
+  const url = base.replace('http:', 'ws:') + '/ws';
+  const protocols = [SOCKET_PROTOCOL, 'auth.' + kernel.sessionToken];
+  for (const [origin, offered, status] of [[undefined, protocols, 403], ['https://example.invalid', protocols, 403],
+      [base, [SOCKET_PROTOCOL], 401], [base, [SOCKET_PROTOCOL,'auth.wrong'], 401]] as const) {
+    const code = await new Promise<number>((resolve, reject) => {
+      const socket = new WebSocket(url, [...offered], { origin, handshakeTimeout: 3000 });
+      socket.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode!); });
+      socket.once('error', reject);
+      socket.once('open', () => { socket.close(); reject(new Error('unexpected upgrade')); });
+    });
+    assert.equal(code, status);
+  }
+  const socket = new WebSocket(url, protocols, { origin: base, handshakeTimeout: 3000 });
+  await once(socket, 'open');
+  const selected = socket.protocol;
+  socket.close();
+  await once(socket, 'close');
+  assert.equal(selected, SOCKET_PROTOCOL);
+});
+
+test('authenticated approval dispatches once through HTTP, SQLite, queue and isolated Git worktree', async t => {
+  const { kernel, headers, base, workspace } = await fixture(t);
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: workspace, stdio: 'pipe' });
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  git('commit', '--allow-empty', '-m', 'start');
+  const response = await fetch(base + '/api/bootstrap', { headers });
+  assert.equal(response.status, 200);
+  const { activeSession: { session } } = await response.json();
+  const calls: string[] = [];
+  const agents = ['worker',session.supervisorAgentId].map(id => ({ id, name:id, displayName:id, installed:true,
+    executablePath:'/fixture/'+id, isSupervisor:id===session.supervisorAgentId, kind:'cli', status:'IDLE', progress:0, modelId:'fixture' }));
+  Object.assign(kernel.orchestrator, {
+    getAgents: () => agents, listPrerequisiteSkills: () => [], getBatchReviewModel: () => undefined,
+    executeCliWorker:async (runtime:{assistantOutput:string}, agent:{id:string}, _thread:unknown, dir:string) => {
+      assert.notEqual(dir, workspace);
+      writeFileSync(path.join(dir,'output.txt'), 'dispatch');
+      runtime.assistantOutput = '已生成 output.txt';
+      calls.push(agent.id); return 0;
+    },
+  });
+  const plan = await kernel.orchestrator.proposeExecutionPlan({ sessionId:session.id, planMarkdown:'写入 output.txt',
+    proposedTasks:[{id:'local',title:'实现输出',agentId:'worker',role:'implement',executionSpec:'写入 output.txt',
+      targetFiles:['output.txt'],writeScope:['output.txt'],acceptanceCriteria:['产物存在'],dependsOn:[]}] });
+  const url = base + '/api/sessions/' + session.id + '/plan/approve';
+  const init = { method:'POST', body:JSON.stringify({planId:plan.planId}) };
+  assert.equal((await fetch(url, init)).status, 401);
+  assert.equal((await fetch(url, {...init, headers:{...headers,Origin:'https://example.invalid'}})).status, 403);
+  assert.equal(kernel.repo.listThreadsBySession(session.id).length, 0);
+  assert.equal((await fetch(url, {...init, headers})).status, 200);
+  for (let i=0; i<500 && !kernel.repo.getManagedRun('run_'+plan.planId)?.settled; i++) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  assert.ok(kernel.repo.getManagedRun('run_'+plan.planId)?.settled);
+  assert.deepEqual(calls,['worker']);
+  assert.equal(kernel.repo.listThreadsBySession(session.id).length, 1);
+});

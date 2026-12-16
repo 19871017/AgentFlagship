@@ -182,6 +182,11 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
   });
 
   // 外部链接交由系统默认浏览器打开，避免劫持当前桌面主窗体
+  // Keep preload privileges confined to the bundled top-level document.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url !== urlToLoad + '/') event.preventDefault();
+  });
+  win.webContents.on('will-redirect', event => event.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
       void shell.openExternal(url);
@@ -242,6 +247,14 @@ function createMainWindow(urlToLoad: string): BrowserWindow {
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('desktop:kernel-session', event => {
+    const sender = mainWindow?.webContents;
+    if (!sender || sender.isDestroyed() || event.sender !== sender ||
+        event.senderFrame !== sender.mainFrame || event.senderFrame.url !== targetUrl + '/') {
+      throw new Error('仅允许主窗口连接内核');
+    }
+    return kernelManager.getSessionToken();
+  });
   ipcMain.handle('desktop:get-app-version', () => app.getVersion());
 
   ipcMain.handle('desktop:select-workspace', async () => {
@@ -289,13 +302,8 @@ if (!gotLock) {
     buildApplicationMenu();
 
     try {
-      const devUrl = process.env.AGENT_OFFICE_DEV_URL?.trim();
-      const kernel = await kernelManager.start({
-        preferredPort: 3001,
-        reuseHealthyDevKernel: Boolean(devUrl),
-      });
-
-      targetUrl = devUrl || kernel.baseUrl;
+      const kernel = await kernelManager.start({ preferredPort: 3001 });
+      targetUrl = kernel.baseUrl;
       logMain('INFO', 'BOOT', `AgentFlagship 主窗口加载地址: ${targetUrl}`, {
         packaged: app.isPackaged,
         managedKernel: kernel.managed,

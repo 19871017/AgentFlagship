@@ -1,3 +1,4 @@
+import { previewAsset } from './LocalPreview';
 import { replanFromRun } from './DeliveryBoard';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
@@ -557,6 +558,7 @@ const CodeWorktreeView: React.FC<{
                         return (
                           <a
                             key={asset.path}
+                            onClick={previewAsset}
                             href={`/api/workspace/asset?${params.toString()}`}
                             target="_blank"
                             rel="noopener noreferrer"

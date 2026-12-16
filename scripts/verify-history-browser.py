@@ -1,6 +1,7 @@
 """Chrome + Playwright, local test profile. Usage: python3 scripts/verify-history-browser.py OUT [seconds] [--baseline]"""
 import json
 from pathlib import Path
+from browser_session import connect
 import shutil
 import socket
 import statistics
@@ -62,6 +63,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
                 }
               });watcher.observe(document,{subtree:true,childList:true,characterData:true})''')
             page.goto(url, wait_until='domcontentloaded')
+            connect(page, tmp)
             page.wait_for_function('window.lastAt>0')
             ms = page.evaluate('window.lastAt')
             if i:
@@ -86,8 +88,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
         if baseline:
             unique('HISTORY-1')
         else:
-            legacy = page.request.get(url+'api/bootstrap')
-            compact = page.request.get(url+'api/bootstrap?timeline=1')
+            legacy = page.kernel_get(url+'api/bootstrap')
+            compact = page.kernel_get(url+'api/bootstrap?timeline=1')
             full = legacy.json()['activeSession']['messages']
             active = compact.json()['activeSession']
             assert len(full) == 5001 and len(active['messages']) == 101
@@ -97,8 +99,8 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             assert len(compact.body()) < len(legacy.body()) // 3
             sid = active['session']['id']
             endpoint = url+'api/sessions/'+sid+'/timeline'
-            assert page.request.get(endpoint+'?before=x&after=y').status == 400
-            assert page.request.get(endpoint+'?before=missing').status == 409
+            assert page.kernel_get(endpoint+'?before=x&after=y').status == 400
+            assert page.kernel_get(endpoint+'?before=missing').status == 409
             assert start['elements'] < 2000
             unique('HISTORY-4901')
             unique('HISTORY-4900', 0)
@@ -150,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='af-browser-', dir='/tmp') as tmp, sync_
             assert len(frames) == n and all(x['bodies'] == 0 and x['ordered'] == 101 for x in frames), frames[-2:]
             data['resumeBytes'] = dict(min=min(x['bytes'] for x in frames), max=max(x['bytes'] for x in frames))
             print('OLD_PAGE_RESUMES', n, 'unchanged bodies: 0', data['resumeBytes'], flush=True)
-            stored = page.request.get(url+'api/bootstrap').json()['activeSession']['messages']
+            stored = page.kernel_get(url+'api/bootstrap').json()['activeSession']['messages']
             names = [m['content'] for m in stored if m['content'].startswith('REJOIN-')]
             assert names == ['REJOIN-'+str(i) for i in range(1, n+1)]
             data.update(cycles=n, elapsed=round(time.monotonic()-since, 2), final=metrics())

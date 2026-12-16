@@ -1,6 +1,6 @@
-# AgentFlagship · v1.6.0 稳定构建
+# AgentFlagship · v1.6.1 源码
 
-[v1.6.0 版本说明](./docs/releases/v1.6.0.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.6.1 版本说明](./docs/releases/v1.6.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -16,7 +16,7 @@
 
 ## 完整版桌面程序下载
 
-仓库版本指当前源码，公开安装包以 GitHub Releases 标注的版本为准。
+当前源码 v1.6.1；公开安装包仍为 [v1.2.0](https://github.com/19871017/agent-office/releases/tag/v1.2.0)，不含以下会话认证修正。
 
 - **macOS (Apple Silicon `arm64`) 完整版安装包**：前往 [GitHub 最新稳定版](https://github.com/19871017/agent-office/releases/latest) 下载该版本的 arm64.dmg，双击打开后将 `AgentFlagship.app` 拖入「应用程序（Applications）」文件夹即可使用。
 - **macOS 首次打开提示说明**：当前个人完整版暂未接入 Apple Developer 商业付费公证签名；如首次启动时系统提示“无法验证开发者”或“已损坏”，在终端执行以下命令移除隔离属性后即可正常打开：
@@ -160,12 +160,12 @@ pnpm typecheck
 pnpm build
 
 # 4. 调试与打包 macOS Electron 桌面客户端
-pnpm dev:desktop      # 桌面端开发调试（配合 pnpm dev 使用）
+pnpm dev:desktop      # 桌面端开发调试（独立构建，勿并行启动其他内核）
 pnpm build:desktop    # 生成免安装 packages/desktop/release/mac-arm64/AgentFlagship.app
 pnpm package:mac      # 一键打包 macOS .app 与 .dmg 安装镜像
 ```
 
-启动开发版后访问 `http://localhost:5173`，或直接运行安装后的 `/Applications/AgentFlagship.app` 进入指挥台。
+浏览器开发：访问 http://127.0.0.1:5173 ，在本机打开内核终端提示的临时凭据文件，将内容填入连接框。不要把凭据放进 URL、日志或仓库。刷新后重新配对，重启内核会更换凭据。桌面版由 preload 自动配对，不用手动输入。
 
 ---
 

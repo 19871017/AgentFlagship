@@ -1,5 +1,6 @@
 """Run after pnpm build. Local Chrome + Python Playwright; no model calls, temporary in-memory records only."""
 from pathlib import Path
+from browser_session import connect
 import os,tempfile,shutil,subprocess,socket,json,sys,statistics
 from playwright.sync_api import sync_playwright,expect
 root=Path(__file__).resolve().parents[1]
@@ -29,7 +30,8 @@ process.stdin.on('data', chunk=>{
    page.route('**/*',lambda r:r.continue_() if r.request.url.startswith(url) else r.abort())
    page.add_init_script('''window.links=[];window.WebSocket=class extends WebSocket{constructor(...a){super(...a);window.links.push(this)}};
    new MutationObserver(()=>{if(!window.readyAt && document.body?.innerText.includes('内核已连接'))window.readyAt=performance.now()}).observe(document,{subtree:true,childList:true,characterData:true})''')
-   page.goto(url,wait_until='domcontentloaded');page.wait_for_function('window.readyAt>0')
+   page.goto(url,wait_until='domcontentloaded')
+   connect(page, temp);page.wait_for_function('window.readyAt>0')
    js=page.evaluate('''performance.getEntriesByType('resource').filter(r=>r.name.endsWith('.js')).map(r=>[r.name.split('/').pop(),r.decodedBodySize])''')
    ms=page.evaluate('window.readyAt'); print(i,ms,js,flush=True)
    if i:samples.append(ms)
@@ -42,7 +44,7 @@ process.stdin.on('data', chunk=>{
    print(text,file=proc.stdin,flush=True);assert any('STORED '+text in line for line in proc.stdout)
    page.wait_for_function('window.links.at(-1).readyState===1'); page.wait_for_timeout(500)
    seen=page.get_by_text(text,exact=True).count()
-   detail=page.request.get(url+'api/bootstrap').json()['activeSession']
+   detail=page.kernel_get(url+'api/bootstrap').json()['activeSession']
    stored=sum(m['content']==text for m in detail['messages']);assert stored==1
    expect(page.get_by_test_id('composer-textarea')).to_have_value('草稿不能被重连清空')
    print('RECONNECT',n,'stored',stored,'shown',seen,'draft preserved',flush=True)

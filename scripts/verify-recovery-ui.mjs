@@ -16,6 +16,8 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { useOfficeStore: store } = await vite.ssrLoadModule('/src/store/useOfficeStore.ts');
+const { setKernelSession } = await vite.ssrLoadModule('/src/api/session.ts');
+setKernelSession('x'.repeat(43));
 const session = { id: 's/1', workspacePath: '/work' };
 const task = {
   id: 'B', agentId: 'old', attempts: 1, remaining: 2, title: '前端', status: 'retry',
@@ -40,6 +42,32 @@ beforeEach(() => {
   globalThis.fetch = async () => { throw new Error('未声明的请求'); };
 });
 afterEach(() => { globalThis.fetch = originalFetch; });
+
+test('会话仅用于本机 API，保留请求头，禁止跳转；实时连接不把凭据写入 URL', async t => {
+  const { kernelFetch, connectKernelSocket } = await vite.ssrLoadModule('/src/api/session.ts');
+  let count = 0;
+  globalThis.fetch = async (path, init) => {
+    count++;
+    assert.equal(path, '/api/sessions');
+    assert.equal(init.headers.get('Authorization'), 'Bearer ' + 'x'.repeat(43));
+    assert.equal(init.headers.get('X-Delivery-View'), '1');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.mode, 'same-origin');
+    return Response.json([]);
+  };
+  await kernelFetch('/api/sessions', { headers: { 'X-Delivery-View': '1' } });
+  await assert.rejects(kernelFetch('https://example.invalid/'));
+  assert.equal(count, 1);
+  const original = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = original; });
+  globalThis.WebSocket = class {
+    constructor(url, protocols) {
+      assert.equal(url, 'ws://localhost:3001/ws');
+      assert.deepEqual(protocols, ['agentflagship.v1', 'auth.' + 'x'.repeat(43)]);
+    }
+  };
+  connectKernelSocket('ws://localhost:3001/ws');
+});
 
 test('切换会话后忽略迟到快照和其他工作区、会话的结果', async () => {
   const first = Promise.withResolvers();

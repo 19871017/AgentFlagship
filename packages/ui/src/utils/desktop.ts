@@ -14,6 +14,7 @@ export type DesktopMenuAction =
 export interface AgentOfficeDesktopBridge {
   platform: 'macos' | 'windows' | 'linux';
   arch?: string;
+  getKernelSession?: () => Promise<string>;
   appVersion?: string;
   selectWorkspaceDirectory?: () => Promise<string | null>;
   openExternal?: (url: string) => Promise<void>;

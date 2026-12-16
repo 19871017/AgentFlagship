@@ -1,3 +1,4 @@
+import { kernelFetch } from './session';
 import type {
   AgentInfo,
   ApiErrorResponse,
@@ -76,7 +77,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(url, {
+  const res = await kernelFetch(url, {
     ...init,
     headers,
   });

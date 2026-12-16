@@ -15,13 +15,14 @@ export interface KernelStartResult {
 }
 
 /** 探测指定端口的 /api/health 是否已就绪 */
-export function isPortHealthy(port: number, timeoutMs = 800): Promise<boolean> {
+export function isPortHealthy(port: number, token: string, timeoutMs = 800): Promise<boolean> {
   return new Promise((resolve) => {
     const req = http.get(
       {
         hostname: '127.0.0.1',
         port,
         path: '/api/health',
+        headers: { Authorization: 'Bearer ' + token },
         timeout: timeoutMs,
       },
       (res) => {
@@ -86,6 +87,12 @@ export async function findAvailablePort(preferred = 3001): Promise<number> {
 export class KernelProcessManager {
   private child: ChildProcess | null = null;
   private managed = false;
+  private sessionToken?: string;
+
+  getSessionToken(): string {
+    if (!this.child || !this.sessionToken) throw new Error('内核尚未连接');
+    return this.sessionToken;
+  }
   private activePort = 3001;
   private recentLogs: string[] = [];
 
@@ -133,20 +140,8 @@ export class KernelProcessManager {
   async start(options?: {
     preferredPort?: number;
     workspacePath?: string;
-    reuseHealthyDevKernel?: boolean;
   }): Promise<KernelStartResult> {
     const preferredPort = options?.preferredPort ?? 3001;
-
-    // 开发模式若已在外部终端运行健康 kernel，则直接复用且退出桌面端时不误杀
-    if (options?.reuseHealthyDevKernel && (await isPortHealthy(preferredPort))) {
-      this.activePort = preferredPort;
-      this.managed = false;
-      return {
-        port: preferredPort,
-        baseUrl: `http://127.0.0.1:${preferredPort}`,
-        managed: false,
-      };
-    }
 
     const { kernelEntry, uiDistDir } = this.resolveKernelPaths();
     if (!fs.existsSync(kernelEntry)) {
@@ -174,15 +169,26 @@ export class KernelProcessManager {
       uiDistDir: uiDistDir ?? null,
       workspaceDir,
     });
-    this.child = spawn(nodeRuntime.command, [kernelEntry], {
+    // Dev workspace exports shared TypeScript sources; the packaged bundle exports compiled JS.
+    const args = app.isPackaged ? [kernelEntry] : ['--import', 'tsx', kernelEntry];
+    this.child = spawn(nodeRuntime.command, args, {
       cwd: path.dirname(path.dirname(kernelEntry)),
       env: childEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     this.managed = true;
     this.activePort = port;
 
     let earlyExitError: string | null = null;
+    const child = this.child;
+    this.sessionToken = undefined;
+    child.on('error', () => { earlyExitError = '内核子进程启动失败'; });
+    child.once('message', (message: { type?: string; port?: number; token?: string }) => {
+      if (child === this.child && message?.type === 'kernel-ready' && message.port === port &&
+          typeof message.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(message.token)) {
+        this.sessionToken = message.token;
+      }
+    });
     this.child.stdout?.on('data', (buf: Buffer) => {
       this.appendLog('STDOUT', buf.toString('utf8'));
     });
@@ -190,6 +196,8 @@ export class KernelProcessManager {
       this.appendLog('STDERR', buf.toString('utf8'));
     });
     this.child.once('exit', (code, signal) => {
+      if (this.child !== child) return;
+      this.sessionToken = undefined;
       appendDesktopLog(
         'desktop-kernel.log',
         this.managed ? 'ERROR' : 'INFO',
@@ -210,7 +218,7 @@ export class KernelProcessManager {
         appendDesktopLog('desktop-kernel.log', 'ERROR', 'BOOT', earlyExitError, tail);
         throw new Error(`${earlyExitError}${tail ? `\n${tail}` : ''}`);
       }
-      if (await isPortHealthy(port, 600)) {
+      if (this.sessionToken && await isPortHealthy(port, this.sessionToken, 600)) {
         appendDesktopLog('desktop-kernel.log', 'INFO', 'READY', `内核就绪 http://127.0.0.1:${port}`);
         return {
           port,
@@ -234,6 +242,7 @@ export class KernelProcessManager {
   }
 
   async stop(): Promise<void> {
+    this.sessionToken = undefined;
     const proc = this.child;
     this.managed = false;
     this.child = null;

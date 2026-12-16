@@ -149,4 +149,5 @@ if(scenario==='ADVICE'){
       dependencies:{},path:workspace,branch,startedAt:1,exitedAt:2,exitCode:0,receipt:'PASSED'}],
     ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:scenario})});
 }
+writeFileSync(join(homedir(), 'fixture-session'), kernel.sessionToken, { mode: 0o600, flag: 'wx' });
 console.log('AF_READY');

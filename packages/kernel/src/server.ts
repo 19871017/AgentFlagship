@@ -3,10 +3,11 @@ import { projectInsights } from './supervisor/project-insights.js';
 import { projectDelivery } from './supervisor/delivery.js';
 import path from 'node:path';
 import type http from 'node:http';
+import { once } from 'node:events';
 import type { Duplex } from 'node:stream';
-import { serve } from '@hono/node-server';
+import { createAdaptorServer } from '@hono/node-server';
 import { Hono, type Context } from 'hono';
-import { cors } from 'hono/cors';
+import { localAccess, SOCKET_PROTOCOL } from './local-access.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   DEFAULT_KERNEL_PORT,
@@ -59,6 +60,7 @@ interface WsClientContext {
 
 export interface KernelServerInstance {
   app: Hono;
+  readonly sessionToken: string;
   port: number;
   repo: KernelRepository;
   mcpServer: AgentOfficeMcpServer;
@@ -193,8 +195,13 @@ export async function startKernelServer(options?: {
   dbPath?: string;
   mcpEntryPath?: string;
   uiDistDir?: string;
+  devUi?: boolean;
 }): Promise<KernelServerInstance> {
-  const port = options?.port ?? Number(process.env.PORT || DEFAULT_KERNEL_PORT);
+  let port = options?.port ?? Number(process.env.PORT || DEFAULT_KERNEL_PORT);
+  if (options?.hostname && !['127.0.0.1', 'localhost'].includes(options.hostname)) {
+    throw new Error('内核只允许本机回环监听');
+  }
+  const access = localAccess(() => port, options?.devUi);
   const defaultWorkspacePath = options?.workspacePath ?? process.cwd();
 
   const db = initDatabase(options?.dbPath);
@@ -264,7 +271,8 @@ export async function startKernelServer(options?: {
   }
 
   const app = new Hono();
-  app.use('*', cors());
+  app.use('*', access.guard);
+  app.use('/api/*', access.authenticate);
 
   // 全局未捕获 HTTP 异常日志落盘并返回规范 JSON 错误
   app.onError((err, c) => {
@@ -1573,13 +1581,8 @@ export async function startKernelServer(options?: {
   // HTTP Server & /ws WebSocket 网关启动
   // ==========================================================================
 
-  const server = serve({
-    fetch: app.fetch,
-    port,
-    ...(options?.hostname ? { hostname: options.hostname } : {}),
-  });
-
-  const wss = new WebSocketServer({ noServer: true });
+  const httpServer = createAdaptorServer({ fetch: app.fetch }) as http.Server;
+  const wss = new WebSocketServer({ noServer: true, handleProtocols: () => SOCKET_PROTOCOL });
 
   wss.on('connection', (socket: WebSocket) => {
     const clientCtx: WsClientContext = { socket };
@@ -1628,21 +1631,32 @@ export async function startKernelServer(options?: {
     });
   });
 
-  const httpServer = server as unknown as http.Server;
   httpServer.on('upgrade', (request: http.IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
-    if (url.pathname === '/ws') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    } else {
-      socket.destroy();
+    const status = access.checkUpgrade(request);
+    if (status !== 101) {
+      socket.end('HTTP/1.1 ' + status + ' Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      return;
     }
+    wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request));
   });
+  try {
+    httpServer.listen(port, '127.0.0.1');
+    await once(httpServer, 'listening');
+    const address = httpServer.address();
+    if (!address || typeof address === 'string') throw new Error('监听端口不可用');
+    port = address.port;
+  } catch (error) {
+    httpServer.close();
+    wss.close();
+    await orchestrator.shutdown();
+    db.close();
+    throw error;
+  }
 
   return {
     app,
     port,
+    get sessionToken() { return access.token; },
     repo,
     mcpServer,
     orchestrator,

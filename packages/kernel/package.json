@@ -1,13 +1,13 @@
 {
   "name": "@agent-office/kernel",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
+    "dev": "tsx watch src/index.ts --dev-ui",
     "build": "tsc -p tsconfig.json",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node dist/index.js"
+    "start": "node --import tsx dist/index.js --dev-ui"
   },
   "dependencies": {
     "@agent-office/shared": "workspace:*",

@@ -1,6 +1,7 @@
 """先 pnpm build；使用 Python Playwright 和本机 Chrome 在临时目录验证合成数据。"""
 import os, sys, shutil, json, subprocess, tempfile, socket
 from pathlib import Path
+from browser_session import connect
 from playwright.sync_api import sync_playwright, expect
 
 root=Path(__file__).resolve().parents[1]
@@ -104,13 +105,13 @@ def verify_insights(page, url, width, empty):
         text=dl.value.path().read_text()
         assert all(x not in text for x in ['private','DO_NOT_EXPORT','agentId','workspace','taskId','sessionId'])
         report=json.loads(text)
-        sid=page.request.get(url+'api/bootstrap').json()['activeSession']['session']['id']
-        response=page.request.get(url+f'api/sessions/{sid}/project-insights')
+        sid=page.kernel_get(url+'api/bootstrap').json()['activeSession']['session']['id']
+        response=page.kernel_get(url+f'api/sessions/{sid}/project-insights')
         assert response.headers['cache-control']=='no-store' and report==response.json()
         assert report['single']['runs']==report['team']['runs']==3
         assert report['single']['retried']==1 and report['team']['merged']==2
         assert len(report['matched'])==1 and report['team']['medianMs']==40000
-        assert page.request.get(url+'api/sessions/no-session/project-insights').status==404
+        assert page.kernel_get(url+'api/sessions/no-session/project-insights').status==404
         page.route('**/project-insights',lambda route:route.fulfill(status=503,body='{}'))
         panel.get_by_role('button',name='刷新').click()
         expect(panel.get_by_role('alert')).to_be_visible()
@@ -154,7 +155,7 @@ def verify_dispatch(page,url,width):
     page.get_by_role('button',name='清空选择').click()
     expect(choice).to_have_value('')
     choice.select_option('accept')
-    assert not page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
+    assert not page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
     # Inspect the request without starting a real CLI in this synthetic UI scenario.
     captured=[]
     def inspect(route):
@@ -166,7 +167,7 @@ def verify_dispatch(page,url,width):
     assert len(captured)==1 and 'editedTasks' not in captured[0]
     decision=captured[0]['dispatchSelection']
     assert decision['choices']==[{'taskId':'api','action':'accept','member':'codex'}] and len(decision['stamp'])==64
-    assert not page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
+    assert not page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
     print('PASS project history, lesson, accept, decline, override, reset, approval payload',width,flush=True)
 
 def verify_quality(page, case, width):
@@ -214,7 +215,7 @@ def verify_relay(page, url, width):
         card.get_by_role('button',name='确认改派').click()
     assert response.value.ok
     expect(card).to_contain_text('接手人 worker2')
-    assert len(page.request.get(url+'api/bootstrap').json()['activeSession']['threads'])==2
+    assert len(page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads'])==2
     card.get_by_role('button',name='继续剩余任务').click()
     expect(card).to_contain_text('合入需要单独确认')
     card.screenshot(path=str(out/f'confirm-{width}.png'))
@@ -223,7 +224,7 @@ def verify_relay(page, url, width):
     assert response.value.ok
     expect(card).to_have_count(0)
     for _ in range(80):
-        rows=page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
+        rows=page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']
         if len(rows)==3 and any(t['agentId']=='worker2' and t['status']=='DONE' for t in rows):break
         page.wait_for_timeout(100)
     assert len(rows)==3 and sum(t['status']=='DONE' for t in rows)==2
@@ -254,6 +255,7 @@ def verify(browser, case):
                 page.on('pageerror',lambda e:issues.append(str(e)))
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
                 page.goto(url,wait_until='domcontentloaded')
+                connect(page, temp)
                 page.get_by_text('内核已连接',exact=True).first.wait_for()
                 if case in ['QUALITY','QUALITY_PASS']:
                     verify_quality(page,case,width)
@@ -287,7 +289,7 @@ def verify(browser, case):
                     preview.get_by_role('spinbutton').fill('2')
                     expect(preview).to_contain_text('可双成员并行')
                     expect(confirm).to_be_enabled()
-                    assert page.request.get(url+'api/bootstrap').json()['activeSession']['threads']==[]
+                    assert page.kernel_get(url+'api/bootstrap').json()['activeSession']['threads']==[]
                     verify_dispatch(page,url,width)
                 else:
                     expect(page.get_by_test_id('footer-agents-popover-trigger')).to_contain_text('0 人可用')
@@ -366,9 +368,10 @@ def verify(browser, case):
                     (workspace/'notes.txt').rename(Path(temp)/'my-draft')
                     subprocess.run(['git','merge','--ff-only','agentoffice/run-demo'],cwd=workspace,env=env,check=True)
                     page.reload()
+                    connect(page, temp)
                     page.get_by_text('只核对目标',exact=True).first.click()
                     page.locator('[data-reason="MERGED"]').first.wait_for()
-                    payload=page.request.get(url+'api/bootstrap').json()
+                    payload=page.kernel_get(url+'api/bootstrap').json()
                     cards=[m for m in payload['activeSession']['messages'] if (m.get('planPayload') or {}).get('previousPlanId')=='plan_demo']
                     assert len(cards)==1 and cards[0]['planPayload']['status']=='PENDING'
                     print('PASS browser POST → exact manual merge → single pending card')

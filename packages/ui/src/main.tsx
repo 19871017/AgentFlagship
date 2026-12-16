@@ -1,10 +1,54 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { kernelFetch, setKernelSession } from './api/session';
 import './index.css';
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);
+const root = document.getElementById('root')!;
+function mount() {
+  ReactDOM.createRoot(root).render(<React.StrictMode><App /></React.StrictMode>);
+}
+
+async function start() {
+  if (!['127.0.0.1', 'localhost'].includes(location.hostname) || window !== window.top) {
+    throw new Error('请从本机打开 AgentFlagship');
+  }
+  const bridge = window.agentOfficeDesktop;
+  if (bridge?.getKernelSession) {
+    setKernelSession(await bridge.getKernelSession());
+    mount();
+    return;
+  }
+  // Web development only; no unauthenticated credential endpoint or persistent browser state.
+  const form = document.createElement('form');
+  form.className = 'p-8 space-x-2';
+  const input = document.createElement('input');
+  input.type = 'password';
+  input.autocomplete = 'off';
+  input.required = true;
+  input.placeholder = '开发终端提示的会话凭据';
+  input.setAttribute('aria-label', '本机开发会话凭据');
+  const button = document.createElement('button');
+  button.textContent = '连接本机内核';
+  const status = document.createElement('p');
+  status.setAttribute('role', 'alert');
+  form.append(input, button, status);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    button.disabled = true;
+    const value = input.value.trim();
+    input.value = '';
+    try {
+      setKernelSession(value);
+      const response = await kernelFetch('/api/health');
+      if (!response.ok || !(await response.json()).ok) throw new Error();
+      form.remove();
+      mount();
+    } catch {
+      status.textContent = '无法连接，请检查本机内核与开发凭据。';
+      button.disabled = false;
+    }
+  };
+  root.append(form);
+}
+void start().catch(() => { root.textContent = '本机内核连接失败，请重新启动 AgentFlagship。'; });

@@ -1,3 +1,5 @@
+import { kernelFetch } from '../api/session';
+import { usePreviewImage } from './LocalPreview';
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Copy, FileText, Image as ImageIcon, X } from 'lucide-react';
@@ -10,6 +12,7 @@ import { SPRING_CONFIG, formatBytes } from '../utils/format';
  */
 export const AttachmentPreviewModal: React.FC = () => {
   const attachment = useOfficeStore((s) => s.previewAttachment);
+  const image = usePreviewImage(attachment?.kind === 'image' ? attachment.url : null);
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
 
   const [fetchedText, setFetchedText] = useState<string | null>(null);
@@ -32,7 +35,7 @@ export const AttachmentPreviewModal: React.FC = () => {
         setFetchedText(attachment.previewText);
       } else if (attachment.url) {
         setLoadingText(true);
-        fetch(attachment.url)
+        kernelFetch(attachment.url)
           .then((res) => (res.ok ? res.text() : Promise.reject(new Error('读取失败'))))
           .then((txt) => setFetchedText(txt))
           .catch(() => setFetchedText('无法读取该文档预览文本，但 CLI 主控可直接访问本机路径。'))
@@ -126,7 +129,7 @@ export const AttachmentPreviewModal: React.FC = () => {
             <div className="flex-1 overflow-auto p-4 bg-ao-canvas flex items-center justify-center">
               {attachment.kind === 'image' ? (
                 <img
-                  src={attachment.url}
+                  src={image || undefined}
                   alt={attachment.originalName}
                   className="max-w-full max-h-[65vh] object-contain rounded border border-ao-hairline"
                 />

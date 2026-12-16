@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_KERNEL_PORT } from '@agent-office/shared';
 import { initDatabase } from './db/database.js';
@@ -64,7 +66,9 @@ async function main(): Promise<void> {
   const port = Number(process.env.PORT || DEFAULT_KERNEL_PORT);
   const hostname = process.env.HOST || process.env.AGENT_OFFICE_HOST || '127.0.0.1';
   const uiDistDir = process.env.AGENT_OFFICE_UI_DIST || undefined;
+  const devUi = process.argv.includes('--dev-ui');
   const kernel = await startKernelServer({
+    devUi,
     port,
     hostname,
     workspacePath:
@@ -89,12 +93,23 @@ async function main(): Promise<void> {
     console.log(`[AgentFlagship Kernel] 静态前端 UI 已托管: ${uiDistDir}`);
   }
 
+  if (process.send && !devUi) {
+    process.send({ type: 'kernel-ready', port: kernel.port, token: kernel.sessionToken });
+  } else if (devUi) {
+    // Explicit web development only. Keep the secret out of stdout, argv and the Vite root.
+    const dir = mkdtempSync(path.join(tmpdir(), 'af-dev-'));
+    const file = path.join(dir, 'session');
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(file, kernel.sessionToken, { mode: 0o600, flag: 'wx' });
+    console.log('[AgentFlagship] 本机开发凭据文件（请勿分享）:', file);
+  }
   const shutdown = async () => {
     appendKernelLog('INFO', 'BOOT', '收到退出信号，正在优雅关闭内核');
     await kernel.close();
     process.exit(0);
   };
 
+  if (process.send && !devUi) process.once('disconnect', () => void shutdown());
   process.on('SIGINT', () => {
     void shutdown();
   });

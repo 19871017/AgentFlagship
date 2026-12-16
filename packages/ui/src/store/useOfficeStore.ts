@@ -39,6 +39,7 @@ import {
   type WsServerEvent,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
+import { connectKernelSocket } from '../api/session';
 import { createRecoverySlice, type RecoverySlice } from './recoverySlice';
 import {
   MAGPIE_SCENE_IDS,
@@ -599,7 +600,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     const wsUrl = `${protocol}//${window.location.host}/ws`;
     set({ wsStatus: 'connecting' });
 
-    const ws = new WebSocket(wsUrl);
+    const ws = connectKernelSocket(wsUrl);
     wsInstance = ws;
 
     ws.onopen = () => {

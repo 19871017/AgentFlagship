@@ -1,6 +1,6 @@
 {
   "name": "@agent-office/desktop",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "AgentFlagship 多 Agent 协同旗舰工作站",
@@ -10,7 +10,7 @@
     "build:code": "esbuild src/main.ts src/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist --out-extension:.js=.cjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "pnpm run build:code",
-    "dev": "pnpm run build:code && AGENT_OFFICE_DEV_URL=http://127.0.0.1:5173 electron .",
+    "dev": "pnpm --filter @agent-office/kernel build && pnpm --filter @agent-office/ui build && pnpm run build:code && electron .",
     "prepare:bundle": "node scripts/prepare-bundle.mjs",
     "package:dir": "pnpm run prepare:bundle && electron-builder --dir",
     "package:mac": "node scripts/package-mac.mjs",

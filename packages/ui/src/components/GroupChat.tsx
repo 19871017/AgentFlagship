@@ -1,3 +1,4 @@
+import { previewAsset, usePreviewImage } from './LocalPreview';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -448,7 +449,8 @@ const MarkdownImageCard: React.FC<{
     [src, sessionId, threadId],
   );
 
-  if (!resolvedSrc || failed) {
+  const imageSrc = usePreviewImage(resolvedSrc);
+  if (!resolvedSrc || !imageSrc || failed) {
     return (
       <span className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1.5 rounded-md border border-ao-hairline bg-ao-canvas text-[11.5px] text-ao-secondary">
         <ImageIcon className="w-3.5 h-3.5 text-ao-muted shrink-0" />
@@ -470,6 +472,7 @@ const MarkdownImageCard: React.FC<{
         {!resolvedSrc.startsWith('data:') && (
           <a
             href={resolvedSrc}
+            onClick={previewAsset}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-ao-secondary hover:text-ao-primary shrink-0"
@@ -481,7 +484,7 @@ const MarkdownImageCard: React.FC<{
       </span>
       <span className="block p-2 bg-ao-surface/50 text-center">
         <img
-          src={resolvedSrc}
+          src={imageSrc}
           alt={alt || 'Agent 输出图片'}
           loading="lazy"
           onError={() => setFailed(true)}
@@ -1031,6 +1034,7 @@ const ExecutionFeedbackCard: React.FC<{
               <a
                 key={asset.path}
                 href={assetUrl}
+                onClick={previewAsset}
                 target="_blank"
                 rel="noopener noreferrer"
                 title={`点击在新窗口预览工作区文件：${asset.path}`}
