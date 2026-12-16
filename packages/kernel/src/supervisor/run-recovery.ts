@@ -57,6 +57,8 @@ export class RunRecovery {
   constructor(private readonly repo: KernelRepository) {}
 
   async inspect(run: Snapshot, agents: AgentInfo[], active = false): Promise<RecoveryInspection> {
+    const prepare = run.phase === 'BLOCKED' && run.settled && run.blockReason === 'MISSING_DEPENDENCY' &&
+      run.preflight?.eligible && run.preflight.sha === run.candidateSha && !!run.preflight.lockHash;
     const tasks = run.tasks ?? [];
     const locks = run.lockedAgentIds ?? {};
     const rows = tasks.map((task):RecoveryTask => {
@@ -81,7 +83,7 @@ export class RunRecovery {
     try {
       const approved = assertApproved(this.repo,run);
       const base = gitBase(run);
-      if (!active && !['BLOCKED','NEEDS_REWORK'].includes(run.phase)) {
+      if (!active && (prepare || !['BLOCKED','NEEDS_REWORK'].includes(run.phase))) {
         const head = await RunIntegration.checkTarget(base);
         assertPolicy(this.repo,run);
         if (run.publishIntent && run.publishIntent === run.candidateSha && hasReview(run) &&
@@ -153,6 +155,11 @@ export class RunRecovery {
           }
         }
         if (rows.some(row=>row.status==='blocked')) preview.reason='有任务无法安全续做，请核对现场';
+        else if (prepare) {
+          if (!rows.length || !rows.every(r=>r.status==='reuse') || !inspection.integration) throw new Error('无法复用全部交付');
+          preview.actions.push('prepare');
+          preview.reason='离线准备并只重验原提交，不重新派工、不自动合入';
+        }
         else if (run.phase === 'REVIEWED' || (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING')) {
           if (!rows.every(r=>r.status==='reuse') || !hasReview(run) ||
               (!run.resumed && run.publishIntent !== candidateSha)) throw new Error('缺少与候选一致的验收记录');
@@ -161,7 +168,7 @@ export class RunRecovery {
           preview.actions.push('resume'); preview.reason=rows.every(r=>r.status==='reuse') ? '只重新验收当前候选，不重做实现' : '继续剩余任务，合入前另行确认';
         }
       }
-      if (!run.dismissed) {
+      if (!run.dismissed && run.blockReason !== 'MISSING_DEPENDENCY') {
         const failure = ['BLOCKED','NEEDS_REWORK'].includes(run.phase) ? run.review?.reasons.join('、') || run.summary?.slice(0,200) : undefined;
         preview.suggestion=suggestAdjustment({tasks,rows,locks,agents,invalidated,failure});
         if (preview.suggestion) {
@@ -187,7 +194,7 @@ export function readRecoveryRequest(value:unknown): import('@agent-office/shared
   const fields = ['action','revision','expectedSha','idempotencyKey'];
   if (req.action === 'reassign' || req.action === 'dismiss') fields.push('taskId');
   if (req.action === 'reassign') fields.push('agentId');
-  if (!['end','resume','publish','reassign','dismiss'].includes(req.action) || !Number.isSafeInteger(req.revision) || req.revision < 0 ||
+  if (!['end','prepare','resume','publish','reassign','dismiss'].includes(req.action) || !Number.isSafeInteger(req.revision) || req.revision < 0 ||
       !key(req.idempotencyKey) || typeof req.expectedSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})?$/.test(req.expectedSha) ||
       (req.action === 'reassign' && (!key(req.taskId) || !key(req.agentId))) ||
       (req.taskId !== undefined && !key(req.taskId)) || Object.keys(value).some(k=>!fields.includes(k))) throw new Error('恢复操作或版本无效');

@@ -70,13 +70,16 @@ export async function fetchBuildInfo(
 
 /** 比较 SemVer 核心版本号；预发布版本按字典序兜底，足以支撑 Release 提示。 */
 export function compareAppVersions(a: string, b: string): number {
-  const left = normalizeAppVersion(a).split('-')[0].split('.').map(Number);
-  const right = normalizeAppVersion(b).split('-')[0].split('.').map(Number);
+  const left = normalizeAppVersion(a).split('+')[0].split('-')[0].split('.').map(Number);
+  const right = normalizeAppVersion(b).split('+')[0].split('-')[0].split('.').map(Number);
   for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
     const diff = (left[i] ?? 0) - (right[i] ?? 0);
     if (diff !== 0) return diff > 0 ? 1 : -1;
   }
-  return normalizeAppVersion(a).localeCompare(normalizeAppVersion(b));
+  const suffix=(v:string)=>normalizeAppVersion(v).split('+')[0].split('-').slice(1).join('-');
+  const preA=suffix(a),preB=suffix(b);
+  if (!preA || !preB) return Number(!!preB)-Number(!!preA);
+  return preA.localeCompare(preB,'en',{numeric:true});
 }
 
 function isMacArtifact(name: string): boolean {

@@ -6,3 +6,4 @@ export * from './local-relay.js';
 export * from './office3d.js';
 export * from './recovery.js';
 export * from './delivery.js';
+export * from './accounting.js';

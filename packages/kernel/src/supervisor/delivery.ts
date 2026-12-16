@@ -1,3 +1,4 @@
+import { tally } from '@agent-office/shared';
 import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
 import type { ManagedRunSnapshot as Snapshot } from '../db/repository.js';
 
@@ -8,7 +9,8 @@ const safeChecks = (names?: string[]) => Array.isArray(names)
 export function hasReview(run: Snapshot): boolean {
   const checks = run.policy?.approvedVerificationChecksByWorkspace?.[run.workspaceKey ?? ''];
   const review = run.review;
-  return !!(run.schemaVersion === 1 && full(run.originalSha) && full(run.candidateSha) && run.candidateSha !== run.originalSha &&
+  return !!((!run.coverage || (run.coverage.readable && run.coverage.inventoryComplete && run.coverage.sha===run.candidateSha)) &&
+    run.schemaVersion === 1 && full(run.originalSha) && full(run.candidateSha) && run.candidateSha !== run.originalSha &&
     review?.passed === true && review.sha === run.candidateSha && checks?.length &&
     Array.isArray(review.checks) && safeChecks(checks).length === checks.length &&
     review.checks.length === checks.length && checks.every(name => review.checks.includes(name)) &&
@@ -55,6 +57,10 @@ export function projectDelivery(run: Snapshot): DeliveryReceipt {
     review: reason === 'NO_CODE' ? 'none' : merged || pending ? 'passed' : reason === 'REWORK' ? 'rework'
       : active ? 'waiting' : 'blocked',
     integration: merged ? 'merged' : pending ? 'pending' : 'none',
+    preflight: candidate && run.preflight?.sha === candidate ? run.preflight : undefined,
+    coverage: candidate && run.coverage?.sha === candidate ? run.coverage : undefined,
+    impact: run.impact,
+    usage: run.calls?.length ? tally(run.calls) : undefined,
     baseline:full(run.originalSha), candidate,
     branch:run.candidateBranch?.match(/^agentoffice\/run-[a-zA-Z0-9_-]+$/)?.[0],
     target:run.originalBranch?.replace(/^refs\/heads\//, ''),

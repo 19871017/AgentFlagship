@@ -46,6 +46,7 @@ import {
   type ThinkingMode,
 } from '@agent-office/shared';
 import { RouteStageBadge, ThinkingLevelBadge } from './ThinkingLevelBadge';
+import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { RecoveryPanel } from './RecoveryPanel';
 import {
@@ -1111,6 +1112,8 @@ const PlanApprovalCard: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
+  const [previewBudget,setPreviewBudget]=useState('');
+  const overBudget=previewBudget!=='' && (!Number.isInteger(Number(previewBudget)) || Number(previewBudget)<plan.proposedTasks.length);
 
   const cleanedPlanMarkdown = useMemo(
     () => sanitizePlanMarkdownForDisplay(plan.planMarkdown),
@@ -1176,6 +1179,7 @@ const PlanApprovalCard: React.FC<{
   }
 
   const handlePlanAction = async () => {
+    if(overBudget) return;
     setSubmitting(true);
     try {
       if (plan.proposedTasks.length === 0) {
@@ -1324,7 +1328,8 @@ const PlanApprovalCard: React.FC<{
 
       {plan.proposedTasks.length > 0 && (
         <div className="px-3.5 py-3">
-          <div className="text-[12px] text-ao-muted mb-1.5 flex items-center justify-between">
+          {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget}/>}
+          <div className="text-[12px] text-ao-muted my-1.5 flex items-center justify-between">
             <span>当前任务拆解</span>
             <span className="font-mono-tabular">{plan.proposedTasks.length} 项</span>
           </div>
@@ -1427,9 +1432,10 @@ const PlanApprovalCard: React.FC<{
             </form>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
+              {overBudget && <p role="status" className="w-full text-xs text-amber-700 dark:text-amber-300">试算上限不足。请修改方案，或调整、清空上限后再确认。</p>}
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || overBudget}
                 onClick={() => void handlePlanAction()}
                 className="h-7 px-3 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[12px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
               >

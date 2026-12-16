@@ -5,6 +5,7 @@ import type { OfficeStoreState } from './useOfficeStore';
 
 export interface RecoverySlice {
   deliveries: DeliveryReceipt[];
+  impactFocus: {key:string; threads:string[]} | null;
   deliveryFocus: string | null;
   recoveries: RecoveryPreview[];
   recoveryLoading: boolean;
@@ -16,7 +17,7 @@ export interface RecoverySlice {
   confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
 }
 
-const empty = { deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null };
+const empty = { impactFocus:null, deliveryFocus:null, deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null };
 
 export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], RecoverySlice> = (set, get) => {
   let generation = 0;

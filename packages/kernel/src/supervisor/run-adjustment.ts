@@ -1,4 +1,5 @@
-import { classifyModelTier, type AgentInfo, type ProposedTask, type RecoverySuggestion, type RecoveryTask } from '@agent-office/shared';
+import { BUILTIN_CLI_LIST } from '../scanner/cli-scanner.js';
+import { supportsWorkspaceRole, classifyModelTier, type AgentInfo, type ProposedTask, type RecoverySuggestion, type RecoveryTask } from '@agent-office/shared';
 import type { ReviewRunOptions } from './run-review.js';
 
 export function affectedTasks(tasks: readonly ProposedTask[], targets: Iterable<string>): Set<string> {
@@ -24,15 +25,20 @@ function modelCost(agent?: AgentInfo): number | undefined {
   return model ? cost[classifyModelTier(model).tier] : undefined;
 }
 
+export function roleMatches(task: ProposedTask, id:string) {
+  const workspace = ['verify','implement','docs'].includes(task.role ?? '') || task.writeScope?.length || task.targetFiles?.length;
+  return !workspace || !BUILTIN_CLI_LIST.some(tool=>tool.id===id) || supportsWorkspaceRole(id);
+}
+
 function available(agent: AgentInfo): boolean {
   return agent.installed && agent.status !== 'OFFLINE' && (agent.kind !== 'cli' || !!agent.executablePath?.trim()) &&
     (agent.quota?.remainingPercent ?? 100) > 0 && (agent.quota?.remainingTokens ?? 1) > 0;
 }
 
-function alternatives(agents: AgentInfo[], lockedId: string): RecoverySuggestion['alternatives'] {
+function alternatives(agents: AgentInfo[], lockedId: string, task: ProposedTask): RecoverySuggestion['alternatives'] {
   // 无法核对原成员费用档位时，只允许明确标记免费的候选。确认时仍要再次核对路由及授权。
   const ceiling = modelCost(agents.find(agent => agent.id === lockedId)) ?? cost.free;
-  return agents.filter(agent => agent.id !== lockedId && agent.kind === 'cli' && !agent.providerId &&
+  return agents.filter(agent => agent.id !== lockedId && roleMatches(task,agent.id) && agent.kind === 'cli' && !agent.providerId &&
     !agent.isSupervisor && agent.status === 'IDLE' && available(agent) && (modelCost(agent) ?? Infinity) <= ceiling)
     .map(agent => ({ id: agent.id, name: agent.displayName }));
 }
@@ -43,10 +49,11 @@ export function suggestAdjustment(input: {
 }): RecoverySuggestion | undefined {
   const { tasks, rows, locks, agents, invalidated, failure } = input;
   const byId = new Map(rows.map(row => [row.id, row]));
-  const offline = tasks.find(({ id }) => {
+  const offline = tasks.find(task => {
+    const {id} = task;
     const row = byId.get(id);
     if (!row || !['pending', 'retry', 'waiting'].includes(row.status) || !Object.hasOwn(locks, id) || !locks[id]) return false;
-    return !agents.some(agent => agent.id === locks[id] && available(agent));
+    return !agents.some(agent => agent.id === locks[id] && roleMatches(task,agent.id) && available(agent));
   });
   if (!failure && !offline && !invalidated.length) return undefined;
 
@@ -65,7 +72,7 @@ export function suggestAdjustment(input: {
   })) return evidence('受影响任务的执行情况尚未核实，请先核对任务记录和执行器状态。');
 
   if (offline) {
-    const choices = alternatives(agents, locks[offline.id]);
+    const choices = alternatives(agents, locks[offline.id], offline);
     const reason = choices.length ? '锁定成员当前不可用，可等待恢复或单独确认改派。' : '锁定成员当前不可用，暂无符合条件的替代成员，请等待恢复。';
     return { kind: 'offline', taskId: offline.id, affected, preserved, alternatives: choices, reason };
   }

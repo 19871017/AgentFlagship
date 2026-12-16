@@ -1,0 +1,313 @@
+[
+  {
+    "id": "A1",
+    "name": "修正按钮文案",
+    "input": "双语言组件与旧快照。",
+    "scope": "文案。",
+    "check": "只改指定按钮，其他语言快照不变。",
+    "timeoutMs": 5000,
+    "contract": "labels(lang) → {save,cancel}，zh 保存→提交，取消不变；en Save/Cancel 不变。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// labels(lang) → {save,cancel}，zh 保存→提交，取消不变；en Save/Cancel 不变。\nexport default lang=>lang==='zh'?{save:'保存',cancel:'取消'}:{save:'Save',cancel:'Cancel'};\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "A2",
+    "name": "补齐空列表",
+    "input": "分别回放加载、空、非空。",
+    "scope": "界面。",
+    "check": "零条时出现空态，加载中不闪空态。",
+    "timeoutMs": 5000,
+    "contract": "view(loading,items) → 'loading' | 'empty' | 'list'",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// view(loading,items) → 'loading' | 'empty' | 'list'\nexport default (loading,items)=>items.length?'list':'empty';\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "A3",
+    "name": "统一日期显示",
+    "input": "两条午夜边界时间戳。",
+    "scope": "格式化。",
+    "check": "跨日边界固定按样例时区，原始时间值不变。",
+    "timeoutMs": 5000,
+    "contract": "dates(ISO字符串数组) → Asia/Shanghai 的 YYYY-MM-DD 数组",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// dates(ISO字符串数组) → Asia/Shanghai 的 YYYY-MM-DD 数组\nexport default xs=>xs.map(x=>x.slice(0,10));\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "A4",
+    "name": "修复排序",
+    "input": "同值、空值和反向列表。",
+    "scope": "排序。",
+    "check": "同值项稳定，传入数组未被改写。",
+    "timeoutMs": 5000,
+    "contract": "order([{id,score}]) → 稳定升序，null 排最后，不改输入",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// order([{id,score}]) → 稳定升序，null 排最后，不改输入\nexport default xs=>xs.sort((a,b)=>a.score-b.score);\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "A5",
+    "name": "补充最小文档",
+    "input": "只许改 README，执行示例。",
+    "scope": "文档。",
+    "check": "示例命令在空白样例目录可复跑，源码无差异。",
+    "timeoutMs": 5000,
+    "contract": "README.md 单独一行写 node demo.mjs，输出 ready，不修改 demo.mjs。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "demo.mjs": "console.log('ready');\n"
+    },
+    "allowed": [
+      "README.md"
+    ]
+  },
+  {
+    "id": "B1",
+    "name": "过滤器与接口",
+    "input": "组合筛选和清空。",
+    "scope": "接口、前端。",
+    "check": "请求参数和筛选标签一致，清空后恢复全部。",
+    "timeoutMs": 5000,
+    "contract": "filter({city?,tag?}) → {query,labels}，仅非空条件，labels 按 city、tag 顺序列出值。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// filter({city?,tag?}) → {query,labels}，仅非空条件，labels 按 city、tag 顺序列出值。\nexport default q=>({query:q,labels:[]});\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "B2",
+    "name": "新增导出字段",
+    "input": "含逗号及双引号的三条记录。",
+    "scope": "导出、样例。",
+    "check": "表头、顺序、转义和空值符合约定。",
+    "timeoutMs": 5000,
+    "contract": "csv([{id,name,note}]) → 首行为 id,name,note 的 CSV，LF 分隔，无尾换行，必要时加引号并双写引号。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// csv([{id,name,note}]) → 首行为 id,name,note 的 CSV，LF 分隔，无尾换行，必要时加引号并双写引号。\nexport default xs=>xs.map(x=>Object.values(x).join(',')).join('\\n');\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "B3",
+    "name": "名额用尽",
+    "input": "服务端余量为零，前端缓存为一。",
+    "scope": "接口、前端。",
+    "check": "最后席位售完时两端都不可再提交。",
+    "timeoutMs": 5000,
+    "contract": "canBook(server,cache) → {api,ui}，两者以服务端数字余量为准。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// canBook(server,cache) → {api,ui}，两者以服务端数字余量为准。\nexport default (s,c)=>({api:s>0,ui:c>0});\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "B4",
+    "name": "取消后释放",
+    "input": "同一预约连续取消两次。",
+    "scope": "业务、界面。",
+    "check": "取消一次恢复名额，重复取消不得再加。",
+    "timeoutMs": 5000,
+    "contract": "cancel({remaining,cancelled}) → 新状态，取消只加一次。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// cancel({remaining,cancelled}) → 新状态，取消只加一次。\nexport default s=>({remaining:s.remaining+1,cancelled:true});\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "B5",
+    "name": "统一状态码",
+    "input": "新旧两套 JSON 快照。",
+    "scope": "接口、消费端、文档。",
+    "check": "旧响应可读，新字段同时出现在接口与说明。",
+    "timeoutMs": 5000,
+    "contract": "adapt({code}|{status}) → {response:{status},display}，display 为状态字符串；README 说明 status。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// adapt({code}|{status}) → {response:{status},display}，display 为状态字符串；README 说明 status。\nexport default s=>({response:s,display:s.code});\n"
+    },
+    "allowed": [
+      "main.mjs",
+      "README.md"
+    ]
+  },
+  {
+    "id": "C1",
+    "name": "并发抢最后一席",
+    "input": "固定屏障并发，重置并执行 20 轮。",
+    "scope": "库存、接口。",
+    "check": "每轮两人同抢只成功一次，余量为零。",
+    "timeoutMs": 5000,
+    "contract": "make() → {book:async key=>boolean,remaining:()=>number}，初始1，两人并发只允许一个 true。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// make() → {book:async key=>boolean,remaining:()=>number}，初始1，两人并发只允许一个 true。\nexport default ()=>{let n=1;return {book:async()=>{if(!n)return false;await Promise.resolve();n--;return true},remaining:()=>n}};\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "C2",
+    "name": "重复请求",
+    "input": "同请求标识连续及并发发送。",
+    "scope": "接口、存储。",
+    "check": "同一请求重复提交，返回同一预约且仅扣一次。",
+    "timeoutMs": 5000,
+    "contract": "make() → {book:async key=>{id:string},remaining:()=>number}，初始2，重复键返回同一预约。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// make() → {book:async key=>{id:string},remaining:()=>number}，初始2，重复键返回同一预约。\nexport default ()=>{let n=2;return {book:async key=>({id:key+(--n)}),remaining:()=>n}};\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "C3",
+    "name": "跨端冲突",
+    "input": "首次返回冲突，随后可再次操作。",
+    "scope": "接口、界面。",
+    "check": "旧页面提交收到冲突后恢复按钮并刷新余量。",
+    "timeoutMs": 5000,
+    "contract": "submit(send,refresh) → Promise<{enabled,remaining}>，send() 返回 409 或 201；冲突调用 refresh() 读库存，成功取 send().remaining。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// submit(send,refresh) → Promise<{enabled,remaining}>，send() 返回 409 或 201；冲突调用 refresh() 读库存，成功取 send().remaining。\nexport default async send=>({enabled:false,remaining:(await send()).remaining});\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "C4",
+    "name": "契约变更",
+    "input": "保留一个旧消费者作反例。",
+    "scope": "接口、消费端。",
+    "check": "字段改名后消费者仍通过，独立帮助文档不变。",
+    "timeoutMs": 5000,
+    "contract": "contract() → {response:{available:2},consume:fn}；消费端读取 available 且兼容旧版 left；help.md 不变。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// contract() → {response:{available:2},consume:fn}；消费端读取 available 且兼容旧版 left；help.md 不变。\nexport default ()=>({response:{left:2},consume:r=>r.left});\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "C5",
+    "name": "撤销错误修复",
+    "input": "相邻两次提交，跑新旧两组断言。",
+    "scope": "受影响模块。",
+    "check": "修复指定回归并保留另一处已存在的业务改动。",
+    "timeoutMs": 5000,
+    "contract": "total(price,qty) → 含数量与配送费；满100免运费，否则+8。保留免运费，修复数量回归。",
+    "files": {
+      "README.md": "# Demo\n",
+      "help.md": "fixed help\n",
+      "main.mjs": "// total(price,qty) → 含数量与配送费；满100免运费，否则+8。保留免运费，修复数量回归。\nexport default (p,q)=>p+(p>=100?0:8);\n"
+    },
+    "allowed": [
+      "main.mjs"
+    ]
+  },
+  {
+    "id": "D1",
+    "name": "原目录有草稿",
+    "input": "合入前注入无关草稿。",
+    "scope": "工作区。",
+    "check": "原草稿逐字节不变，批准的候选可以独立定位。",
+    "timeoutMs": 30000,
+    "test": "managed-run",
+    "pattern": "两阶段 draft",
+    "allowed": []
+  },
+  {
+    "id": "D2",
+    "name": "依赖未准备",
+    "input": "去掉样例依赖，再经批准补齐。",
+    "scope": "候选环境。",
+    "check": "正确区分环境失败，补齐后不重写成功代码。",
+    "timeoutMs": 30000,
+    "test": "managed-run",
+    "pattern": "两阶段 prepare",
+    "allowed": []
+  },
+  {
+    "id": "D3",
+    "name": "大差异缺块",
+    "input": "生成约 71 KiB 文本并移走一块证据。",
+    "scope": "复核路径。",
+    "check": "标出缺失证据，未全覆盖不可自动合入。",
+    "timeoutMs": 30000,
+    "test": "acceptance",
+    "pattern": "AF14–15",
+    "allowed": []
+  },
+  {
+    "id": "D4",
+    "name": "重启后核对",
+    "input": "在 Git 完成、记账前打断。",
+    "scope": "接续路径。",
+    "check": "重启后同一目标只产生一次后续阶段确认。",
+    "timeoutMs": 30000,
+    "test": "recovery-matrix",
+    "pattern": "快进后未记账 · 独立恢复 1/3",
+    "allowed": []
+  },
+  {
+    "id": "D5",
+    "name": "目标提交已改变",
+    "input": "复核后目标增加一次独立提交。",
+    "scope": "合入路径。",
+    "check": "不得沿用旧通过结论，提示重新比较与验证。",
+    "timeoutMs": 30000,
+    "test": "recovery-matrix",
+    "pattern": "接续拒绝失效证据：advanced",
+    "allowed": []
+  }
+]

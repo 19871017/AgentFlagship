@@ -16,7 +16,8 @@ export interface RunAttempt {
   receipt?: string;
   invalidated?: boolean;
 }
-export interface RunEvidence {
+export interface RunEvidence extends Pick<import('@agent-office/shared').DeliveryReceipt,'preflight'|'coverage'|'impact'> {
+  calls?: import('@agent-office/shared').CallEntry[];
   taskThreads: Record<string, string>;
   attempts: RunAttempt[];
   creatingCandidate: boolean;

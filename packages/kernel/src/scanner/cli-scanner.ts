@@ -497,6 +497,7 @@ export class CliScanner {
           installed,
           executablePath,
           version,
+          scannedAt: Date.now(),
           installing: installMeta?.installing ?? false,
           installProgress: installMeta?.progress,
         };

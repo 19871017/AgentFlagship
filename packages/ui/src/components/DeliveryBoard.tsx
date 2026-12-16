@@ -1,3 +1,4 @@
+import { UsageCard } from './RunEconomics';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
@@ -41,7 +42,9 @@ function exportReceipt(d: DeliveryReceipt) {
   const {sessionId,runId,revision,reason,execution,review,integration,completed,total,baseline,candidate,
     branch,target,authorized,verified} = d;
   const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
-    completed,total,baseline,candidate,branch,target,authorized,verified};
+    completed,total,baseline,candidate,branch,target,authorized,verified,
+    ...(d.usage ? {usage:{...d.usage,rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
+      ({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs}))}} : {})};
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   link.download = 'AgentFlagship-' + runId + '.json';
@@ -51,6 +54,44 @@ function exportReceipt(d: DeliveryReceipt) {
 
 const button = 'rounded-md border border-ao-hairline bg-ao-surface hover:bg-ao-hover text-ao-primary px-2.5 py-1 min-h-7 disabled:opacity-50';
 const primary = 'rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover px-3 py-1 min-h-7 disabled:opacity-50';
+
+function Evidence({item:d}:{item:DeliveryReceipt}) {
+  const focus = useOfficeStore(s=>s.impactFocus);
+  const p = d.preflight, c = d.coverage;
+  const statuses = {passed:'通过',missing:'缺依赖',unknown:'未确认',failed:'失败'};
+  return <>
+    {p && <details className="break-words">
+      <summary className="cursor-pointer text-ao-primary">验收环境 · {p.manager} · {p.locks.join('、') || '无锁文件'}</summary>
+      <p>基线脚本：{p.scripts.join('、') || '无可用脚本'} · {p.note}</p>
+      {p.lockHash && <code className="select-text">锁 SHA256 · {p.lockHash.slice(0,16)}</code>}
+      {p.results?.map(r=><p key={r.name}>{r.name} · {statuses[r.status]} · 退出码 {r.exitCode ?? '—'}</p>)}
+    </details>}
+    {c && <details>
+      <summary className="cursor-pointer text-ao-primary">差异范围 · {c.files.length} 文件 · {c.bytes ?? '未知'} B · {c.readable?'可全文复核':'未完整覆盖'}</summary>
+      {!c.inventoryComplete && <p>清单不完整，请人工对照 Git。</p>}
+      {!c.readable && <p>旁路摘要 {c.blocks.length}/{c.expected || '?'}，不作为通过依据。请按依赖拆分阶段，二进制单独核对。</p>}
+      {!!c.constraints.length && <p>跨任务依赖 · {c.constraints.join('、')}</p>}
+      <ul className="max-h-40 overflow-auto select-text break-all">{c.files.map((f,i)=><li key={i}>
+        {f.from && f.from+' → '}{f.name} · {f.removed?'删除':f.bytes === undefined ? '子模块' : f.bytes+' B'} {f.binary?'二进制':''}
+      </li>)}</ul>
+      {!!c.blocks.length && <details><summary className="cursor-pointer">只读块摘要 · {c.sha.slice(0,12)}</summary>
+        <div className="max-h-32 overflow-auto select-text">{c.blocks.map(b=><p key={b.index}>#{b.index+1} · {b.bytes} B · {b.digest.slice(0,16)}
+          {' · '}{b.files?.map(i=>c.files[i]?.name).join('、')}</p>)}</div>
+      </details>}
+    </details>}
+    {d.impact?.map((row,i)=>{
+      const key = [d.runId,row.sha,row.criterion,i].join('/');
+      const active = focus?.key===key;
+      return <div key={key} className="rounded-md bg-ao-subtle p-2">
+        <button className={button} aria-pressed={active} onClick={()=>useOfficeStore.setState({
+          impactFocus:active ? null : {key,threads:row.threads},selectedRunId:d.runId,
+        })}>{active?'取消高亮':'定位影响'} · {row.criterion}</button>
+        {row.label && <p>{row.label}</p>}
+        <p>{row.sha===d.candidate?'本次未过':'历史未过'} {row.sha.slice(0,12)} · 责任 {row.direct.join('、')} · 后继 {row.downstream.join('、') || '无'}</p>
+      </div>;
+    })}
+  </>;
+}
 
 export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const [checking,setChecking] = useState(false);
@@ -94,6 +135,8 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
         ))}
       </div>
       <p>{hint}</p>
+      {d.usage && <UsageCard usage={d.usage}/>}
+      <Evidence item={d}/>
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">提交与检查 · {d.verified.join('、') || '暂无通过记录'}</summary>
         <div className="pt-1 select-text">

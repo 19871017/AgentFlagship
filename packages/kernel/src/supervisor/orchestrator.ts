@@ -1,7 +1,7 @@
 import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
 import type { ManagedRunSnapshot } from '../db/repository.js';
 import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
-import { affectedTasks, explainAdjustment } from './run-adjustment.js';
+import { affectedTasks, explainAdjustment, roleMatches } from './run-adjustment.js';
 import { hasReview } from './delivery.js';
 import type { RunAttempt, RunEvidence } from './run-evidence.js';
 import { tmpdir } from 'node:os';
@@ -78,7 +78,9 @@ import type { CliScanner } from '../scanner/cli-scanner.js';
 import { estimateTokenCount, type ModelQuotaTracker } from '../scanner/model-quota-tracker.js';
 import type { UploadManager } from '../uploads/upload-manager.js';
 import { RunIntegration } from '../pty/run-integration.js';
-import { MAX_REVIEW_DIFF_BYTES, reviewRun, runTrustedChecks, type ReviewRunOptions } from './run-review.js';
+import { collectDiff } from './coverage.js';
+import { preflight, preparedChecks } from './preflight.js';
+import { reviewRun, runTrustedChecks, type ReviewRunOptions } from './run-review.js';
 import { ExecutionSlots, validateTaskGraph, waitForReadyTasks, type TaskRunState } from './task-graph.js';
 import { appendKernelLog } from '../utils/logger.js';
 
@@ -115,7 +117,11 @@ import { isExactPlanApproval, readPlanIntent } from './planning-intent.js';
 import { PlanningBudget, untilAbort } from './planning-budget.js';
 import { parsePlanJson, type PlanDraftResult } from './planning-json.js';
 
+import { measure, snapshotRate } from './accounting.js';
+import type { CallEntry } from '@agent-office/shared';
+
 interface ThreadRuntimeState {
+  meter?:CallEntry;
   threadId: string;
   sessionId: string;
   agentId: string;
@@ -161,6 +167,7 @@ interface ManagedRun {
   finalizing: boolean;
   controller: AbortController;
   integration?: RunIntegration;
+  prepareLock?: string;
   allowAutoPublish: boolean;
   evidence: Partial<RunEvidence> & { attempts: RunAttempt[] };
 }
@@ -169,6 +176,7 @@ interface DispatchPlanOptions {
   recovery?: RecoveryInspection;
   attachments?: Attachment[];
   runId?: string;
+  prepareLock?: string;
   allowAutoPublish?: boolean;
   lockedAgentIds?: Record<string, string>;
   disablePrerequisites?: boolean;
@@ -2447,7 +2455,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       if ((run.workspaceKey ?? run.workspace) !== session.workspacePath || !this.recoveryVisible(run)) continue;
       const active = run.phase === 'RUNNING';
       const { preview } = await recovery.inspect(run, this.recoveryAgents(session.supervisorAgentId), active);
-      if (!preview.suggestion && (active || ['BLOCKED','NEEDS_REWORK'].includes(run.phase))) continue;
+      if (!preview.suggestion && !preview.actions.includes('prepare') && (active || ['BLOCKED','NEEDS_REWORK'].includes(run.phase))) continue;
       previews.push(preview);
     }
     return previews;
@@ -2479,7 +2487,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       }
     }
     if (action === 'publish' && !hasReview(run)) throw new Error('验收依据不完整，请重新核对');
-    if (action === 'resume' || action === 'publish') await integration?.assertReady();
+    if (action === 'prepare' || action === 'resume' || action === 'publish') await integration?.assertReady();
     const claimed = repo.atomicRun(() => {
       if (repo.claimRecovery(sessionId, runId, request) === 'duplicate') return false;
       if (this.shuttingDown || !this.recoveryVisible(run)) throw new Error('运行状态已变化');
@@ -2509,11 +2517,12 @@ export class Orchestrator implements SupervisorToolHandlers {
       live.locks.set(taskId!, agentId!);
       this.scheduleManagedRuns();
     }
-    if (action === 'resume') {
+    if (action === 'resume' || action === 'prepare') {
+      if (this.runBatches.get(runId)?.feedbackEmitted) this.runBatches.delete(runId);
       const {tasks, attachments} = assertApproved(repo, run);
       await this.dispatchProposedTasks(sessionId, tasks, run.goal, undefined, {
         runId, attachments, lockedAgentIds:run.lockedAgentIds, disablePrerequisites:run.disablePrerequisites,
-        recovery:checked, allowAutoPublish:false,
+        recovery:checked, allowAutoPublish:false, prepareLock:action === 'prepare' ? run.preflight!.lockHash : undefined,
       });
     }
     if (action === 'publish') {
@@ -2630,15 +2639,16 @@ export class Orchestrator implements SupervisorToolHandlers {
     let workspace = path.resolve(session.workspacePath);
     try { workspace = fs.realpathSync(session.workspacePath); } catch { /* 交给正常阻塞流程汇报 */ }
     const snapshot = this.deps.repo.getManagedRun(runId);
+    const calls:CallEntry[] = snapshot?.calls?.map(c=>c.status==='pending'?{...c,status:'interrupted'}:c) ?? [];
     const run: ManagedRun = {
       workspace, workspaceKey: session.workspacePath, policy: snapshot?.policy ?? this.deps.repo.getModelRoutingPolicy(),
       disablePrerequisites: options?.disablePrerequisites,
       supervisorId: session.supervisorAgentId,
       tasks: sorted, threads: new Map(), states: new Map(), assessments: new Map(), commits: new Map(),
       locks: new Map(Object.entries(options?.lockedAgentIds ?? {})), cancelled: false, finalizing: false,
-      evidence: options?.recovery ? {attempts: snapshot?.attempts ?? [], resumed:true, settled:false,
-        creatingCandidate:false, dismissed:snapshot?.dismissed, publishIntent:'', feedbackId:''} : {attempts:[]},
-      controller: new AbortController(), allowAutoPublish: options?.allowAutoPublish ?? true,
+      evidence: options?.recovery ? {calls, attempts: snapshot?.attempts ?? [], resumed:true, settled:false,
+        creatingCandidate:false, dismissed:snapshot?.dismissed, publishIntent:'', feedbackId:''} : {calls,attempts:[]},
+      prepareLock:options?.prepareLock, controller: new AbortController(), allowAutoPublish: options?.allowAutoPublish ?? true,
     };
     const batch: RunBatchState = {
       runId, sessionId, userGoal: userGoal ?? sorted[0].title, threadIds: [], feedbackEmitted: false,
@@ -2753,7 +2763,12 @@ export class Orchestrator implements SupervisorToolHandlers {
       };
       // API 成员只能处理文本，不能读写隔离目录或运行验证命令。
       const needsWorkspace = task.role === 'verify' || task.role === 'implement' || task.role === 'docs' || !!task.writeScope?.length || !!task.targetFiles?.length;
-      const all = this.getAgents(run.supervisorId).filter(agent => agent.installed && (agent.kind === 'cli'
+      const supported = (id:string) => roleMatches(task,id);
+      if (locked && !supported(locked)) {
+        waitForMember('未适配所需的写入或检查角色，请确认改派或取消');
+        continue;
+      }
+      const all = this.getAgents(run.supervisorId).filter(agent => agent.installed && supported(agent.id) && (agent.kind === 'cli'
         ? !!agent.executablePath
         : !policy.workerCliOnly && !needsWorkspace && !!agent.providerId && providers.some(p => p.id === agent.providerId && !!p.apiKey)));
       const eligible = locked ? all.filter(a => a.id === locked) : all.filter(a => a.id !== run.supervisorId);
@@ -2852,7 +2867,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       this.deps.repo.getModelRoutingPolicy().cliReviewByWorkspace?.[run.workspaceKey] === true;
   }
 
-  private getBatchReviewModel(batch: RunBatchState, run: ManagedRun): ReviewRunOptions['callModel'] {
+  private getBatchReviewModel(batch: RunBatchState, run: ManagedRun, meter?:CallEntry): ReviewRunOptions['callModel'] {
     const supervisor = this.findAgentByIdOrName(run.supervisorId, run.supervisorId);
     if (supervisor?.id !== run.supervisorId) return undefined;
     if (supervisor.kind === 'cli' && supervisor.id === 'claude' && supervisor.installed && supervisor.executablePath) {
@@ -2879,7 +2894,9 @@ export class Orchestrator implements SupervisorToolHandlers {
     const provider = providerId ? this.deps.repo.getProviderRawById(providerId) : null;
     const modelId = custom?.modelId ?? supervisor.modelId ?? provider?.selectedModel;
     if (!provider?.apiKey || !modelId) return undefined;
+    if(meter) Object.assign(meter,{model:modelId,channel:'api',rate:snapshotRate(providerId,modelId)});
     return ({ system, prompt, signal }) => this.deps.providerRouter.generateResponse({
+      onTelemetry:counts=>{ if(meter && !signal.aborted) measure(meter,counts,'estimated'); },
       provider, modelId, lockModelId: true, thinkingLevel: 'high', systemPrompt: system,
       userPrompt: prompt, attachments: [], abortSignal: signal,
     });
@@ -2917,27 +2934,44 @@ export class Orchestrator implements SupervisorToolHandlers {
         phase = requiresCode ? 'BLOCKED' : 'NO_CHANGES';
         result = requiresCode ? '本轮未生成可验收的 Git 变更。' : '本轮结果已回传，无代码变更。';
       } else {
+        const plan = run.evidence.preflight = await preflight(candidate.executionPath,candidate.originalHead,sha,run.controller.signal);
+        const describe = (id:string) => {
+          const files = run.tasks.find(t=>t.id===id)?.targetFiles?.slice(0,4) ?? [];
+          return files.length ? id+' ('+files.join(', ')+')' : id;
+        };
+        const constraints = run.tasks.flatMap(t => (t.dependsOn ?? []).map(id => describe(id)+' → '+describe(t.id)));
+        const {coverage,diff} = await collectDiff(candidate.executionPath,candidate.originalHead,sha,constraints,run.controller.signal);
+        run.evidence.coverage = coverage;
         const currentChecks = () => this.deps.repo.getModelRoutingPolicy().approvedVerificationChecksByWorkspace?.[run.workspaceKey] ?? [];
         const approved = run.policy.approvedVerificationChecksByWorkspace?.[run.workspaceKey] ?? [];
         const stillApproved = () => approved.every(name => currentChecks().includes(name));
-        const callModel = this.getBatchReviewModel(batch, run);
+        const calls=run.evidence.calls ??= [];
+        const meter:CallEntry = {id:randomUUID(),role:'review',attempt:1+calls.filter(c=>c.role==='review').length,
+          channel:'cli',model:this.findAgentByIdOrName(run.supervisorId,run.supervisorId)?.modelId ?? 'unknown',
+          source:'estimated',status:'pending'};
+        const callModel = this.getBatchReviewModel(batch, run, meter);
         if (!approved.length || !stillApproved() || !callModel) {
           run.evidence.blockReason = !approved.length || !stillApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
           result = !approved.length || !stillApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
         } else {
-          let diff: { text: string; truncated: boolean };
-          try {
-            const { stdout } = await runGitFile('git', ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--submodule=short', candidate.originalHead, sha, '--'], {
-              cwd: candidate.executionPath, maxBuffer: MAX_REVIEW_DIFF_BYTES, timeout: 15_000, signal: run.controller.signal,
-            });
-            diff = { text: stdout, truncated: /^(?:Binary files .* differ|Submodule |[+-]Subproject commit |[ +]version https:\/\/git-lfs.github.com\/spec\/v1)/m.test(stdout) };
-          } catch {
-            diff = { text: '', truncated: true };
-          }
-          const checks = diff.truncated ? [] : await runTrustedChecks({
+          const input = {
             cwd: candidate.executionPath, candidateSha: sha, trustedBaseSha: candidate.originalHead,
             checks: approved, approvedChecks: approved, timeoutMs: 180_000, signal: run.controller.signal,
-          });
+          };
+          const checks = diff.truncated ? [] : run.prepareLock
+            ? await preparedChecks(input,run.prepareLock).catch(() => {
+                plan.note = '离线准备未完成，请核对 npm 缓存、锁文件与候选后再确认';
+                return [];
+              })
+            : await runTrustedChecks(input);
+          if (run.prepareLock && !checks.length) run.evidence.blockReason = 'MISSING_DEPENDENCY';
+          plan.results = checks.map(c => ({name:c.name, exitCode:c.observedExitCode ?? c.exitCode, status:c.environmentMissing ? 'missing'
+            : c.exitCode === null ? 'unknown' : c.exitCode === 0 ? 'passed' : 'failed'}));
+          if (run.prepareLock) await candidate.assertReady();
+          if (!stillApproved()) {
+            run.evidence.blockReason = 'CHECK_PERMISSION';
+            throw new Error('验证授权已变更');
+          }
           if (diff.truncated) run.evidence.blockReason = 'INCOMPLETE_DIFF';
           if (checks.some(c => c.environmentMissing) && !checks.some(c => c.exitCode !== null && c.exitCode !== 0))
             run.evidence.blockReason = 'MISSING_DEPENDENCY';
@@ -2948,12 +2982,37 @@ export class Orchestrator implements SupervisorToolHandlers {
             acceptanceCriteria: run.tasks.flatMap(t => (t.acceptanceCriteria?.length ? t.acceptanceCriteria : [t.title]).map((description, i) => ({ id: `${t.id}:${i + 1}`, description, taskIds: [t.id] }))),
             requiredChecks: approved, checks,
             workerSummaries: run.tasks.map(t => ({taskId: t.id, summary: this.deps.repo.getThreadById(run.threads.get(t.id)!)?.receipt?.outputExcerpt?.slice(0, 700) ?? ''})),
-          }, { callModel, timeoutMs: 120_000, signal: run.controller.signal });
+          }, { callModel:async request=>{
+            const start=Date.now();
+            meter.input=estimateTokenCount(request.system+'\n'+request.prompt);
+            calls.push(meter);
+            this.persistManagedRun(batch,'REVIEWING');
+            const response=await callModel(request);
+            if(!request.signal.aborted) {
+              meter.output ??= estimateTokenCount(response);
+              meter.status='completed';
+              meter.elapsedMs=Date.now()-start;
+            }
+            return response;
+          }, timeoutMs: 120_000, signal: run.controller.signal });
+          if(meter.status==='pending') meter.status=run.controller.signal.aborted?'interrupted':'failed';
           run.evidence.review = {sha, checks: checks.filter(c => c.exitCode === 0).map(c => c.name),
             passed: verdict.verdict === 'PASS', reasons: verdict.reasons.map(r => r.message.slice(0, 300)).slice(0, 12)};
           reviewedBySupervisor = verdict.verdict === 'PASS';
           reviewEvent(reviewedBySupervisor ? 'PASSED' : verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'FAILED', verdict.reasons[0]?.message.slice(0, 200));
-          if (verdict.verdict === 'NEEDS_REWORK' && !run.controller.signal.aborted && this.requeueReviewedTasks(batch, run, verdict.reasons)) return;
+          if (verdict.verdict === 'NEEDS_REWORK') {
+            run.evidence.impact = verdict.reasons.flatMap(reason => reason.criterionIds.flatMap(criterion => {
+              const direct = reason.taskIds.filter(id => criterion.slice(0, criterion.lastIndexOf(':')) === id);
+              if (!direct.length) return [];
+              const affected = [...affectedTasks(run.tasks,direct)];
+              const owner = run.tasks.find(t=>t.id===direct[0]);
+              const index = Number(criterion.slice(criterion.lastIndexOf(':')+1))-1;
+              const label = (owner?.acceptanceCriteria?.[index] || owner?.title)?.slice(0,160);
+              return [{sha, criterion, label, direct, downstream:affected.filter(id=>!direct.includes(id)),
+                threads:affected.map(id=>run.threads.get(id)!)}];
+            }));
+          }
+          if (!run.prepareLock && verdict.verdict === 'NEEDS_REWORK' && !run.controller.signal.aborted && this.requeueReviewedTasks(batch, run, verdict.reasons)) return;
           const verified = checks.map(c => `\`${c.name}\`：${c.exitCode === 0 ? '通过' : c.exitCode === null ? '未运行或中断' : `失败（${c.exitCode}）`}`).join('、');
           if (run.controller.signal.aborted) {
             phase = 'INTERRUPTED';
@@ -2987,13 +3046,14 @@ export class Orchestrator implements SupervisorToolHandlers {
       }
     } catch (err) {
       if (reviewStarted && !verdict) reviewEvent('FAILED', '复核中断');
-      result = '候选验收流程中断，未确认合入。';
+      result = run.evidence.blockReason === 'CHECK_PERMISSION' ? '验证授权已变更，未继续复核或合入。' : '候选验收流程中断，未确认合入。';
       appendKernelLog('ERROR', 'REVIEW', '批次收尾失败', err);
     }
     if (this.shuttingDown || !this.deps.repo.getSessionById(batch.sessionId)) return;
     // 先保存合入结果，最后才允许删除候选。恢复后的验收需另行确认合入。
     this.persistManagedRun(batch, phase, result);
-    if (candidate && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
+    const retainForChecks = phase === 'BLOCKED' && run.evidence.blockReason === 'MISSING_DEPENDENCY' && run.evidence.preflight?.eligible && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
+    if (candidate && !retainForChecks && !(run.evidence.resumed && phase === 'REVIEWED')) await candidate.close(keepCandidate).catch(err => {
       appendKernelLog('WARN', 'REVIEW', '候选工作树未清理', err);
       result += `\n\n候选工作树仍保留：\`${candidate.executionPath}\`。`;
     });
@@ -3027,7 +3087,7 @@ export class Orchestrator implements SupervisorToolHandlers {
 
   private requeueReviewedTasks(batch: RunBatchState, run: ManagedRun, reasons: readonly import('./run-review.js').RunReviewReason[]): boolean {
     const targeted = new Set(reasons.flatMap(reason => reason.taskIds));
-    if (!targeted.size) return false; // 无法归因的测试失败交由用户处理，不盲目重跑。
+    if (!targeted.size || reasons.some(r=>!r.taskIds.length || !r.criterionIds.length)) return false; // 无法归因的测试失败交由用户处理，不盲目重跑。
     const affected = affectedTasks(run.tasks, targeted);
     const threads = [...affected].map(id => ({ id, thread: this.deps.repo.getThreadById(run.threads.get(id) ?? '') }));
     if (threads.some(({ thread }) => !thread || thread.attempt >= thread.maxAttempts)) return false;
@@ -3311,6 +3371,10 @@ export class Orchestrator implements SupervisorToolHandlers {
         dependencies:Object.fromEntries((task.dependsOn ?? []).map(id => [id, run.commits.get(id)!])),
         path:worktreeCtx.executionPath, branch:worktreeCtx.branchName, startedAt:Date.now(),
       };
+      const meter:CallEntry = {id:attempt.id,role:'worker',attempt:thread.attempt,task:task.id,channel:agent.kind,
+        model:activeRoute?.modelId ?? agent.modelId ?? 'unknown',source:'unknown',status:'pending'};
+      runtime.meter=meter;
+      (run.evidence.calls ??= []).push(meter);
       run.evidence.attempts.push(attempt);
       this.persistManagedRun(batch, 'RUNNING');
       let notify!: () => void;
@@ -3320,6 +3384,8 @@ export class Orchestrator implements SupervisorToolHandlers {
         if (attempt.exitedAt) return;
         attempt.exitedAt = Date.now();
         attempt.exitCode = code;
+        meter.elapsedMs=attempt.exitedAt-attempt.startedAt;
+        meter.status=runtime.abortedByUser?'interrupted':code===0?'completed':'failed';
         if (!batch.feedbackEmitted && !run.finalizing) this.persistManagedRun(batch, 'RUNNING');
       };
       // 2. 纯净模式执行（严禁挂载主控 MCP 工具）
@@ -3427,6 +3493,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         this.emit({ type: 'MESSAGE_ADDED', message: doneMsg });
       }
     } catch (err) {
+      if(runtime.meter?.status==='pending') runtime.meter.status=runtime.abortedByUser?'interrupted':'failed';
       const msg = err instanceof Error ? err.message : String(err);
       this.appendThreadLog(threadId, `\r\n\x1b[31m[执行异常]\x1b[0m ${msg}\r\n`);
       this.flushThreadLog(threadId);
@@ -3659,6 +3726,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         `${systemPrompt}\n${workerPromptText}`,
         modelId
       ) ?? estimateTokenCount(`${systemPrompt}\n${workerPromptText}`);
+    if(runtime.meter) Object.assign(runtime.meter,{input:estPromptTokens,source:'estimated',model:modelId,rate:snapshotRate(providerId,modelId)});
     let estCompletionTokens = 0;
     let lastStreamBroadcastAt = 0;
     let telemetryReconciled = false;
@@ -3707,6 +3775,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         abortSignal: runtime.abortController.signal,
         onEffectiveModel: (resolution) => {
           effectiveModelId = resolution.modelId;
+          if(runtime.meter) Object.assign(runtime.meter,{model:effectiveModelId,rate:snapshotRate(providerId,effectiveModelId)});
           this.deps.quotaTracker?.setAgentThinkingLevel(
             agent.id,
             thinkingLevel,
@@ -3741,6 +3810,7 @@ export class Orchestrator implements SupervisorToolHandlers {
             this.deps.quotaTracker?.recordStreamDeltaTokens(agent.id, delta, effectiveModelId) ??
             estimateTokenCount(delta);
           estCompletionTokens += deltaTok;
+          if(runtime.meter && !telemetryReconciled) runtime.meter.output=estCompletionTokens;
           const curUsage = this.threadUsageMap.get(thread.id) ?? {
             usedTokens: 0,
             promptTokens: 0,
@@ -3764,6 +3834,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         },
         onTelemetry: (telemetry) => {
           telemetryReconciled = true;
+          if(runtime.meter) measure(runtime.meter,telemetry,'estimated');
           this.deps.quotaTracker?.reconcileApiTelemetry(
             agent.id,
             effectiveModelId,
@@ -3771,8 +3842,8 @@ export class Orchestrator implements SupervisorToolHandlers {
             estPromptTokens,
             estCompletionTokens
           );
-          const reportedSource = telemetry.totalTokens != null || (telemetry.promptTokens != null && telemetry.completionTokens != null)
-            ? 'api' : telemetry.promptTokens != null || telemetry.completionTokens != null ? 'mixed' : 'estimated';
+          const reportedSource = telemetry.measurement ?? (telemetry.totalTokens != null || (telemetry.promptTokens != null && telemetry.completionTokens != null)
+            ? 'api' : telemetry.promptTokens != null || telemetry.completionTokens != null ? 'mixed' : 'estimated');
           const actualPrompt = telemetry.promptTokens ?? estPromptTokens;
           const actualCompletion = telemetry.completionTokens ?? estCompletionTokens;
           const actualTotal = telemetry.totalTokens ?? actualPrompt + actualCompletion;
@@ -3910,6 +3981,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     const cliPromptTokens =
       this.deps.quotaTracker?.recordPromptTokens(agent.id, cliPrompt, cliEffectiveModel) ??
       estimateTokenCount(cliPrompt);
+    if(runtime.meter) Object.assign(runtime.meter,{input:cliPromptTokens,source:'estimated',model:cliEffectiveModel ?? 'unknown'});
     const prevCliUsage = this.threadUsageMap.get(thread.id) ?? {
       usedTokens: 0,
       promptTokens: 0,
@@ -4171,6 +4243,8 @@ export class Orchestrator implements SupervisorToolHandlers {
                   completionTokens: 0,
                 };
                 const outTok = parsed.tokens.outputTokens;
+                if(runtime.meter) measure(runtime.meter,{promptTokens:parsed.tokens.inputTokens,completionTokens:outTok},
+                  parsed.tokens.inputTokens===undefined?'mixed':'cli');
                 this.threadUsageMap.set(thread.id, {
                   promptTokens: parsed.tokens.inputTokens ?? curUsage.promptTokens,
                   completionTokens: outTok,
@@ -4214,6 +4288,7 @@ export class Orchestrator implements SupervisorToolHandlers {
               quotaChanged = this.deps.quotaTracker?.ingestPtyChunk(agent.id, chunk) ?? false;
               const outDelta = estimateTokenCount(chunk);
               if (outDelta > 0) {
+                cliEstCompletion+=outDelta;
                 const curUsage = this.threadUsageMap.get(thread.id) ?? {
                   usedTokens: 0,
                   promptTokens: 0,
@@ -4260,11 +4335,15 @@ export class Orchestrator implements SupervisorToolHandlers {
             if (timeoutTimer) clearTimeout(timeoutTimer);
             runtime.abortController.signal.removeEventListener('abort', onAbort);
             finalizeCliOutputs();
-            const finalUsage = this.threadUsageMap.get(thread.id);
+            if(runtime.meter) {
+              if(cliFinalAggTokens) measure(runtime.meter,{promptTokens:cliFinalAggTokens.inputTokens,completionTokens:cliFinalAggTokens.outputTokens},
+                cliFinalAggTokens.inputTokens!=null && cliFinalAggTokens.outputTokens!=null?'cli':'mixed');
+              if(runtime.meter.output===undefined && cliEstCompletion) runtime.meter.output=cliEstCompletion;
+            }
             const recPrompt = cliFinalAggTokens?.inputTokens ?? cliPromptTokens;
             const recComp =
               cliFinalAggTokens?.outputTokens ??
-              (finalUsage ? finalUsage.completionTokens : cliEstCompletion);
+              (runtime.meter?.output ?? cliEstCompletion);
             const consumedSavedDiag = this.threadSavedDiagChars.get(thread.id) ?? 0;
             if (consumedSavedDiag > 0) this.threadSavedDiagChars.delete(thread.id);
             this.recordTelemetryMetric({
@@ -5048,13 +5127,14 @@ export class Orchestrator implements SupervisorToolHandlers {
         const plannerSystemPrompt =
           customAgent?.systemPrompt ||
           `${supervisorPersona}\n\n当前请输出完整可执行蓝图与文件边界，再交给子 Agent 落地，严格输出 JSON 格式。`;
-        const parsed = await budget.request('api', prompt, () => effectivePlannerModelId, async (prompt, signal) => {
+        const parsed = await budget.request('api', prompt, () => effectivePlannerModelId, async (prompt, signal, _timeout, meter) => {
           const estPlannerPrompt =
             this.deps.quotaTracker?.recordPromptTokens(
               apiAgentId ?? params.supervisorId,
               `${plannerSystemPrompt}\n${prompt}`,
               plannerModelId
             ) ?? estimateTokenCount(`${plannerSystemPrompt}\n${prompt}`);
+          meter.input=estPlannerPrompt;
           return this.deps.providerRouter.generateResponse({
             provider,
             modelId: plannerModelId,
@@ -5081,6 +5161,8 @@ export class Orchestrator implements SupervisorToolHandlers {
             },
             onTelemetry: (telemetry) => {
               if (signal.aborted) return;
+              meter.rate=snapshotRate(providerId,effectivePlannerModelId);
+              measure(meter,telemetry,'estimated');
               this.deps.quotaTracker?.reconcileApiTelemetry(
                 apiAgentId ?? params.supervisorId,
                 effectivePlannerModelId,

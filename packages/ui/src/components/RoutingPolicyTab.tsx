@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  cliRoles,
   DEFAULT_SUPERVISOR_SYSTEM_PROMPT,
   normalizePlanningTimeouts,
   DEFAULT_WORKER_DISPATCH_PREFACE,
@@ -85,6 +86,29 @@ const TIMEOUT_PRESETS = [
 /**
  * 设置中心页签：智能调度与省流（macOS 分组开关 + 兜底模型 + 默认折叠高级定制）
  */
+function CapabilityMatrix() {
+  const tools = useOfficeStore(s=>s.cliStore);
+  const threads = useOfficeStore(s=>s.threads);
+  return <details className="rounded-xl border border-ao-hairline px-3 py-2 text-xs text-ao-secondary">
+    <summary className="cursor-pointer font-medium text-ao-primary">成员能力 · {tools.length} 个 CLI</summary>
+    <p className="my-2">扫描仅确认可执行文件和版本。已适配不等于实跑通过，规划与复核还需主控授权。</p>
+    <div className="overflow-auto max-h-72"><table className="w-full text-left whitespace-nowrap text-[11px]">
+      <thead className="sticky top-0 bg-ao-surface"><tr>{['成员 / 版本','规划','写入','检查','复核','最近扫描 / 说明'].map(h=><th className="p-1" key={h}>{h}</th>)}</tr></thead>
+      <tbody>{tools.map(tool=>{
+        const caps=cliRoles(tool);
+        const last = threads.reduce((time,t)=>t.agentId===tool.id && t.receipt?.status==='PASSED'
+          ? Math.max(time,t.receipt.verifiedAt) : time,0);
+        return <tr key={tool.id} className="border-t border-ao-hairline">
+          <td className="p-1">{tool.displayName}<br/>{tool.version || '—'}</td>
+          {[caps.plan,caps.write,caps.check,caps.review].map((value,i)=><td key={i} className="p-1">{value}</td>)}
+          <td className="p-1">{tool.scannedAt ? new Date(tool.scannedAt).toLocaleString() : '—'}<br/>{caps.reason}<br/>
+            本会话通过回执：{last ? new Date(last).toLocaleString() : '暂无'}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>
+  </details>;
+}
+
 export const RoutingPolicyTab: React.FC = () => {
   const agents = useOfficeStore((s) => s.agents);
   const providers = useOfficeStore((s) => s.providers);
@@ -328,6 +352,7 @@ export const RoutingPolicyTab: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <CapabilityMatrix />
       {/* 顶部 4 格精简状态一览 */}
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-medium text-ao-secondary">当前可用模型池概览</span>

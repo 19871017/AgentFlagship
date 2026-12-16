@@ -1,3 +1,4 @@
+import { classifyUsage } from '../supervisor/accounting.js';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { generateText, streamText, type CoreUserMessage, type ImagePart, type TextPart } from 'ai';
@@ -432,6 +433,7 @@ export class ProviderRouter {
     onEffectiveModel?: (resolution: AdaptiveModelResolution) => void;
     onChunk?: (chunk: string) => void;
     onTelemetry?: (telemetry: {
+      measurement?: 'api'|'mixed'|'estimated';
       promptTokens?: number;
       completionTokens?: number;
       totalTokens?: number;
@@ -548,7 +550,7 @@ export class ProviderRouter {
                   : promptTokens + completionTokens;
               const cachedPromptTokens = extractCachedPromptTokens(usage, providerMetadata);
               params.onTelemetry({
-                promptTokens,
+                measurement: classifyUsage(usage), promptTokens,
                 completionTokens,
                 totalTokens,
                 ...(cachedPromptTokens > 0 ? { cachedPromptTokens } : {}),
@@ -558,7 +560,7 @@ export class ProviderRouter {
               const promptTokens = estimateTokenCount(`${params.systemPrompt}\n${fullTextPrompt}`);
               const completionTokens = estimateTokenCount(fullOutput);
               params.onTelemetry({
-                promptTokens,
+                measurement: 'estimated', promptTokens,
                 completionTokens,
                 totalTokens: promptTokens + completionTokens,
               });
@@ -637,7 +639,7 @@ export class ProviderRouter {
           (result as unknown as { providerMetadata?: unknown }).providerMetadata
         );
         params.onTelemetry({
-          promptTokens,
+          measurement: classifyUsage(result.usage), promptTokens,
           completionTokens,
           totalTokens,
           ...(cachedPromptTokens > 0 ? { cachedPromptTokens } : {}),

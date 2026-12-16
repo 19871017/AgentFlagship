@@ -10,13 +10,23 @@ const [, , port, scenario] = process.argv;
 if (!/^af-browser-/.test(homedir().split('/').at(-1)!) || !port) throw new Error('仅供隔离的浏览器测试调用');
 const workspace = join(homedir(),'last-seat');
 mkdirSync(workspace);
+if(scenario==='ADVICE'){
+  const cached=CliScanner.prototype.getCachedCliStore;
+  CliScanner.prototype.getCachedCliStore=function(){return cached.call(this).map(tool=>
+    ['claude','codex','gemini'].includes(tool.id)?{...tool,installed:true,executablePath:'/fixture-only/'+tool.id}:tool);};
+}
 CliScanner.prototype.scanCliTools = async function(){ return this.getCachedCliStore(); };
 const kernel = await startKernelServer({hostname:'127.0.0.1',port:Number(port),dbPath:':memory:',
   workspacePath:workspace,uiDistDir:resolve('packages/ui/dist')});
 process.on('SIGTERM',async()=>{await kernel.close();process.exit(0);});
 const { repo } = kernel;
 const session = repo.listSessions()[0];
-if (scenario !== 'EMPTY') {
+if(scenario==='ADVICE'){
+  repo.persistPlanMessage({sessionId:session.id,supervisorId:session.supervisorAgentId,supervisorName:'主控',
+    plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
+      proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
+      executionSpec:'按照方案交付',writeScope:[id+'.txt'],targetFiles:[id+'.txt'],dependsOn:[]}))}});
+} else if (scenario !== 'EMPTY') {
   const git = (...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');
   git('config','user.name','Fixture');
@@ -46,8 +56,21 @@ if (scenario !== 'EMPTY') {
     status:'DONE',progress:100,targetFiles:task.targetFiles,executionSpec:task.executionSpec,attachments:[],
     logSnapshot:'DO_NOT_EXPORT',attempt:1,maxAttempts:3,receipt:{status:'PASSED',durationMs:1,filesChanged:1,
       additions:1,deletions:0,summary:'已回传',files:[],verifiedAt:100}});
+  const extra = scenario==='INCOMPLETE_DIFF' ? ['前端','文档'].map(name=>repo.createThread({
+    sessionId:session.id,agentId:name,agentName:name,title:name+'交付',latestLine:'已回传',status:'DONE',
+    progress:100,targetFiles:[],executionSpec:'模拟展示',attachments:[],logSnapshot:'',attempt:1,maxAttempts:3,
+  })) : [];
   repo.saveManagedRun(runId,{...repo.getManagedRun(runId)!,phase:passed?(scenario==='MERGED'?'PUBLISHED':'REVIEWED'):'BLOCKED',
-    threadIds:[th.id],taskThreads:{api:th.id},candidateBranch:branch,candidateSha:sha,settled:true,
+    ...(scenario==='INCOMPLETE_DIFF' ? {
+      impact:[{sha:baseline,criterion:'api:1',label:'并发预约仅一次成功',direct:['api'],downstream:['ui'],threads:[th.id,extra[0].id]}],
+      coverage:{sha,files:[{name:'src/booking.ts',bytes:70000,binary:false,removed:false}],
+        bytes:70100, inventoryComplete:true,readable:false,expected:3,blocks:[],constraints:['api → ui']},
+    } : {}),
+    calls:[{id:'first',role:'worker',task:'api',attempt:1,channel:'cli',source:'cli',model:'demo-cli-v1',input:1500,output:350,status:'completed'},
+      {id:'review1',role:'review',attempt:1,channel:'api',source:'api',model:'demo-api-v1',input:2000,output:100,status:'failed',
+        rate:{asOf:'2025-01-01',currency:'USD',inputPerMillion:1,outputPerMillion:2}}],
+    preflight:{sha,manager:'npm',scripts:['test'],locks:['package-lock.json'],eligible:false,note:'演示项目'},
+    threadIds:[th.id,...extra.map(t=>t.id)],taskThreads:{api:th.id},candidateBranch:branch,candidateSha:sha,settled:true,
     attempts:[{id:'first',taskId:'api',threadId:th.id,agentId:'dev',input:baseline,before:baseline,after:sha,
       dependencies:{},path:workspace,branch,startedAt:1,exitedAt:2,exitCode:0,receipt:'PASSED'}],
     ...(passed?{publishIntent:sha,review:{sha,checks:['test'],passed:true,reasons:['已核对']}}:{blockReason:scenario})});
