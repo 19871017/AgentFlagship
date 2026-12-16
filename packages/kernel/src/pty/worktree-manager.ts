@@ -1,3 +1,4 @@
+import { withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,11 +49,11 @@ interface ExecResult {
 
 async function runGit(cwd: string, args: string[]): Promise<ExecResult> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
+    const { stdout, stderr } = await withWorktreeMetadata(cwd, args, () => execFileAsync('git', args, {
       cwd,
       timeout: 15000,
       maxBuffer: 10 * 1024 * 1024,
-    });
+    }));
     return { ok: true, stdout: stdout ?? '', stderr: stderr ?? '' };
   } catch (err) {
     const error = err as { stdout?: string; stderr?: string; message?: string };

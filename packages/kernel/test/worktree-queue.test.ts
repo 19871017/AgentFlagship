@@ -1,0 +1,42 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { withWorktreeMetadata } from '../src/pty/worktree-queue.js';
+
+function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'af nested repo '));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, 'repo'), linked = join(dir, 'linked'), other = join(dir, 'other');
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  git('init', '-b', 'main', repo);
+  git('init', '-b', 'main', other);
+  git('-C', repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'init');
+  git('-C', repo, 'worktree', 'add', '--detach', linked);
+  return { repo, linked, other };
+}
+
+test('同仓库的不同工作树串行读写元数据，失败不会锁住后继', async t => {
+  const {repo, linked} = fixture(t);
+  let busy = 0, peak = 0;
+  const results = await Promise.allSettled(Array.from({length: 18}, (_, i) =>
+    withWorktreeMetadata(i%2 ? repo : linked, [['worktree','add'], ['worktree','list'], ['branch','-D']][i%3], async () => {
+      peak = Math.max(peak, ++busy);
+      try { await wait(10); if (i === 3) throw new Error('expected'); return i; } finally { busy--; }
+    })));
+  assert.equal(peak, 1);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 17);
+  assert.equal(results[3].status, 'rejected');
+  assert.equal(await withWorktreeMetadata(repo, ['worktree','remove'], async () => 23), 23);
+});
+
+test('元数据队列不阻塞不同仓库和普通命令', {timeout: 5000}, async t => {
+  const {repo, linked, other} = fixture(t);
+  await withWorktreeMetadata(repo, ['worktree','add'], async () => {
+    assert.equal(await withWorktreeMetadata(other, ['worktree','add'], async () => 1), 1);
+    assert.equal(await withWorktreeMetadata(linked, ['status'], async () => 2), 2);
+  });
+});

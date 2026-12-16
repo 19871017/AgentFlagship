@@ -1,3 +1,4 @@
+import { withWorktreeMetadata } from './worktree-queue.js';
 import { execFile } from 'node:child_process';
 import { lstat, mkdtemp, realpath, rmdir } from 'node:fs/promises';
 import os from 'node:os';
@@ -28,11 +29,11 @@ export interface RecoveryGitCandidate extends RecoveryGitBase {
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('git', args, {
+  const { stdout } = await withWorktreeMetadata(cwd, args, () => execFileAsync('git', args, {
     cwd,
     timeout: 30_000,
     maxBuffer: 10 * 1024 * 1024,
-  });
+  }));
   return stdout;
 }
 
