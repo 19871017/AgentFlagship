@@ -2,7 +2,7 @@ import { PluginRegistry } from './mcp/plugin-registry.js';
 import { teamCatalog, previewTeam } from './supervisor/team.js';
 import fs from 'node:fs';
 import { projectInsights } from './supervisor/project-insights.js';
-import { projectDelivery } from './supervisor/delivery.js';
+import { liveDeliveries } from './supervisor/delivery.js';
 import path from 'node:path';
 import type http from 'node:http';
 import { once } from 'node:events';
@@ -434,18 +434,27 @@ export async function startKernelServer(options?: {
   // 会话管理 (Sessions)
   // ==========================================================================
 
-  const withPluginUsage=(board:ReturnType<ProjectWorkbench['overview']>)=>{
-    for (const card of board.projects) card.pluginUsage=plugins.usage(card.path);
+  const withPluginUsage=async (board:ReturnType<ProjectWorkbench['overview']>)=>{
+    const pending = board.projects.flatMap(card=>card.merges);
+    const rows = await liveDeliveries(pending.flatMap(m=>{
+      const run=repo.getManagedRun(m.runId);
+      return run && run.sessionId===m.sessionId ? [run] : [];
+    }));
+    const allowed = new Set(rows.filter(r=>r.integration==='pending').map(r=>r.runId));
+    for (const card of board.projects) {
+      card.pluginUsage=plugins.usage(card.path);
+      card.merges=card.merges.filter(m=>allowed.has(m.runId));
+    }
     return board;
   };
-  app.get('/api/workbench', (c) => {
+  app.get('/api/workbench', async (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json(withPluginUsage(workbench.overview()));
+    return c.json(await withPluginUsage(workbench.overview()));
   });
   app.patch('/api/workbench', async (c) => {
     const action = actionSchema.safeParse(await c.req.json().catch(() => null));
     if (!action.success) return errorJson(c, 400, '工作台操作无效');
-    try { return c.json(withPluginUsage(workbench.change(action.data))); }
+    try { return c.json(await withPluginUsage(workbench.change(action.data))); }
     catch (err) { return errorJson(c, 409, err instanceof Error ? err.message : '无法更新标签'); }
   });
   app.get('/api/sessions/:id/draft', (c) => {
@@ -691,8 +700,8 @@ export async function startKernelServer(options?: {
     const recoveries = await orchestrator.recoveryPreviews(sessionId);
     if (c.req.header('X-Delivery-View') !== '1') return c.json(recoveries);
     const session = repo.getSessionById(sessionId);
-    const deliveries = repo.listManagedRuns(sessionId)
-      .filter(r => (r.workspaceKey ?? r.workspace) === session?.workspacePath).map(projectDelivery);
+    const deliveries = await liveDeliveries(repo.listManagedRuns(sessionId)
+      .filter(r => (r.workspaceKey ?? r.workspace) === session?.workspacePath));
     return c.json({recoveries, deliveries});
   });
 
@@ -703,11 +712,11 @@ export async function startKernelServer(options?: {
     return c.json(projectInsights(session.workspacePath, repo.listSessions(), repo.listManagedRuns()));
   });
 
-  app.get('/api/deliveries/pending', c => {
+  app.get('/api/deliveries/pending', async c => {
     c.header('Cache-Control', 'no-store');
     const sessions = new Map(repo.listSessions().map(s => [s.id,s.workspacePath]));
-    return c.json(repo.listManagedRuns().filter(r => sessions.get(r.sessionId) === (r.workspaceKey ?? r.workspace))
-      .map(projectDelivery).filter(d => d.attention));
+    return c.json((await liveDeliveries(repo.listManagedRuns().filter(r => sessions.get(r.sessionId) === (r.workspaceKey ?? r.workspace))))
+      .filter(d => d.attention));
   });
 
   app.post('/api/sessions/:id/deliveries/:runId/check', async c => {

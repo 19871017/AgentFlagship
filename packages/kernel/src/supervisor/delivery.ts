@@ -1,3 +1,4 @@
+import { RunIntegration } from '../pty/run-integration.js';
 import { validQuality } from './quality.js';
 import { tally } from '@agent-office/shared';
 import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
@@ -72,4 +73,29 @@ export function projectDelivery(run: Snapshot): DeliveryReceipt {
     canCheck:reason === 'AWAITING_MERGE' && mayCheckTarget(run) && !!run.planId && run.allowAutoPublish === true,
     attention:!['ACTIVE','RETURNED','MERGED','NO_CODE','CANCELLED'].includes(reason),
   };
+}
+
+/** Inspect the live branch for actionable receipts only. Do not rewrite historical evidence.
+ * A draft blocks publication, but does not by itself change the approved base.
+ * Exact manual fast-forwards must remain eligible for the separate read-only check.
+ */
+export async function liveDelivery(run: Snapshot): Promise<DeliveryReceipt> {
+  const receipt = projectDelivery(run);
+  if (receipt.reason !== 'AWAITING_MERGE') return receipt;
+  const {workspace, repository, originalBranch, originalSha, candidateSha} = run;
+  if (workspace && repository && originalBranch && originalSha && candidateSha) {
+    try {
+      const head = await RunIntegration.targetHead({workspace,repository,originalBranch,originalSha});
+      if (head === originalSha || head === candidateSha) return receipt;
+    } catch { /* A deleted, detached or replaced target is not a verified target. */ }
+  }
+  return {...receipt, reason:'TARGET_CHANGED', review:'blocked', integration:'none', canCheck:false,
+    quality:undefined, verified:[], preflight:undefined, attention:true};
+}
+
+/** A single request may contain many historical batches. Limit concurrent Git readers. */
+export async function liveDeliveries(runs: Snapshot[]) {
+  const result: DeliveryReceipt[]=[];
+  for (let i=0;i<runs.length;i+=4) result.push(...await Promise.all(runs.slice(i,i+4).map(liveDelivery)));
+  return result;
 }

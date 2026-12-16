@@ -202,3 +202,17 @@ test('疑似敏感内容阻止候选发送，工作线程备注不外传敏感�
   assert.equal((await reviewRun({...reviewInput,workerSummaries:[{taskId:'T1',summary:marker}]}, {callModel})).verdict,'PASS');
   assert.equal(calls,1);
 });
+
+test('mixed review: a satisfied independent criterion must not enqueue its task',async()=>{
+  const input={...reviewInput,acceptanceCriteria:[...reviewInput.acceptanceCriteria,{id:'C2',description:'Help',taskIds:['T2']}]};
+  const change={...reason,message:'缺失换行。',disposition:'fix'};
+  const keep={...reason,message:'帮助符合要求。',taskIds:['T2'],criterionIds:['C2'],disposition:'keep'};
+  const review=async reasons=>reviewRun(input,text({verdict:'NEEDS_REWORK',candidateSha:sha,reasons}));
+  const result=await review([change,keep]);assert.equal(result.verdict,'NEEDS_REWORK');
+  assert.deepEqual(result.reasons.flatMap(r=>r.taskIds),['T1']);
+  assert.equal((await review([keep])).verdict,'BLOCKED');
+  assert.equal((await review([change,{...keep,disposition:'maybe'}])).verdict,'BLOCKED');
+  assert.equal((await review([change,{...change,disposition:'keep'}])).verdict,'BLOCKED');
+  assert.equal((await review([change,reason])).verdict,'BLOCKED');
+  assert.equal((await review([reason,{...keep,disposition:undefined}])).verdict,'BLOCKED');
+});

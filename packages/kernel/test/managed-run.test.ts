@@ -279,7 +279,7 @@ test('重启只补等待项，双窗口只派一次，复核后须单独确认�
   await service.shutdown();
 });
 
-import { projectDelivery } from '../src/supervisor/delivery.js';
+import { projectDelivery, liveDelivery } from '../src/supervisor/delivery.js';
 import { readFileSync, unlinkSync } from 'node:fs';
 
 for (const [scenario, reason] of [
@@ -376,11 +376,21 @@ for (const [scenario, reason] of [
     }
     if (scenario !== 'draft') return;
     const check=()=>orchestrator.checkDelivery(sessionId,runId,{revision:receipt.revision,candidate:sha});
+    assert.equal((await liveDelivery(get())).reason,'AWAITING_MERGE','a draft alone is not drift');
+    git(root,'commit','--allow-empty','-qm','target moved');
+    const drift=await liveDelivery(get());
+    assert.equal(drift.reason,'TARGET_CHANGED');
+    assert.equal(drift.integration,'none'); assert.equal(drift.review,'blocked');
+    assert.ok(!drift.canCheck && !drift.quality && !drift.verified.length && drift.attention);
+    assert.equal(get().phase,'REVIEWED','do not overwrite previous evidence');
+    git(root,'reset','--soft',base);
+
     await assert.rejects(check,/草稿/);
     assert.equal(readFileSync(draft,'utf8'),'未保存\n');
     unlinkSync(draft);
     await assert.rejects(check,/基线/);
     git(root,'merge','--ff-only',sha);
+    assert.equal((await liveDelivery(get())).reason,'AWAITING_MERGE','allow exact manual fast-forward check');
     const history=git(root,'reflog','show','--format=%H','main');
     repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:[]}});
     await assert.rejects(check,/撤销/);

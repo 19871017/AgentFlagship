@@ -83,3 +83,22 @@ export function advisePlan(tasks:ProposedTask[],agents:AgentInfo[],limit:number,
   return {mode:'single' as const,ids:[allowed(ready[0])[0].id],declined,
     reasons:[limit<2?'并发上限为 1':ready.length<2?'只有一个可开始的任务':'写入范围或可用成员不满足并行条件']};
 }
+
+/** Tally already de-duplicates streaming updates. Do not price or infer missing CLI usage. */
+export function usageBreakdown(rows: readonly CallEntry[]) {
+  const stages = {planning:0, worker:0, rework:0, review:0};
+  const sources = {reported:0, estimated:0, mixed:0, unknown:0};
+  let missing=0;
+  let input:number|null=null, output:number|null=null;
+  for (const row of rows) {
+    stages[usageStage(row)]++;
+    sources[row.source==='cli' || row.source==='api' ? 'reported' : row.source]++;
+    if (row.input===undefined || row.output===undefined) missing++;
+    if (row.input!==undefined) input=(input??0)+row.input;
+    if (row.output!==undefined) output=(output??0)+row.output;
+  }
+  return {stages,sources,missing,input,output};
+}
+export function usageStage(row: Pick<CallEntry,'role'|'attempt'>) {
+  return row.role==='worker' && row.attempt>1 ? 'rework' : row.role;
+}

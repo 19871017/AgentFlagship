@@ -193,6 +193,10 @@ export class RunIntegration {
     return new RunIntegration(workspace, repository, originalBranch, originalHead, candidateBranch, executionPath, scratch);
   }
 
+  static async targetHead(input: RecoveryGitBase): Promise<string> {
+    return registeredHead(input, await realpath(input.workspace), input.originalBranch);
+  }
+
   static async checkTarget(input: RecoveryGitBase): Promise<string> {
     const workspace = await realpath(input.workspace);
     const current = await registeredHead(input, workspace, input.originalBranch);

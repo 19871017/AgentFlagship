@@ -2,7 +2,7 @@ import { QualityMatrix, qualitySummary } from './QualityMatrix';
 import { UsageCard } from './RunEconomics';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
-import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
+import { usageBreakdown, type DeliveryReason, type DeliveryReceipt } from '@agent-office/shared';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 
@@ -16,6 +16,7 @@ const copy: Record<DeliveryReason, [string,string]> = {
   INCOMPLETE_DIFF: ['差异未完整覆盖','差异超限、包含二进制或读取不完整。请人工检查或拆成更小阶段。'],
   INSUFFICIENT_EVIDENCE: ['验收证据不足','请核对原始提交和检查结果；不能仅凭成员回传判定通过。'],
   REWORK: ['验收要求返工','先看未通过的标准，再调整任务范围。'],
+  TARGET_CHANGED: ['目标已变或无法核对','原候选已保留。请核对目标分支和当前提交，重新规划并验收。'],
   AWAITING_MERGE: ['验收通过，待合入','先保存草稿。手动快进后可核对目标；只读 Git，不调模型，不运行脚本。'],
   MERGED: ['已合入，未发布','合入记录不代表已推送、打包或发布。下一阶段仍需确认。'],
   NO_CODE: ['已回传，无代码变更','本次没有要合入的代码。'],
@@ -56,7 +57,7 @@ function exportReceipt(d: DeliveryReceipt) {
   const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
     completed,total,baseline,candidate,branch,target,authorized,verified,
     ...(d.quality ? {quality:qualitySummary(d.quality)} : {}),
-    ...(d.usage ? {usage:{...d.usage,rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
+    ...(d.usage ? {usage:{...d.usage,...usageBreakdown(d.usage.rows),rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
       ({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs}))}} : {})};
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
@@ -113,7 +114,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
   const openSettings = useOfficeStore(s=>s.openSettings);
   const [title,hint] = d.quality?.state==='conflict' ? ['需要独立复核',''] : copy[d.reason];
   const configure = d.quality?.state!=='conflict' && ['CHECK_PERMISSION','REVIEW_UNAVAILABLE'].includes(d.reason);
-  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF'].includes(d.reason);
+  const replan = d.quality?.state==='conflict' || ['WORK_INCOMPLETE','REWORK','INCOMPLETE_DIFF','TARGET_CHANGED'].includes(d.reason);
   const check = async () => {
     if (checking || !connected) return;
     setChecking(true);

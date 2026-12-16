@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advisePlan, tally, type CallEntry, type AgentInfo, type ProposedTask } from '@agent-office/shared';
+import { usageBreakdown, advisePlan, tally, type CallEntry, type AgentInfo, type ProposedTask } from '@agent-office/shared';
 import { snapshotRate, measure, classifyUsage } from '../src/supervisor/accounting.js';
 
 test('AF19: final metering replaces estimates; missing data and subscription never imply zero price',t=>{
@@ -45,4 +45,18 @@ test('AF21: advice respects locks, capability, quota, provider slots, dependenci
   assert.equal(advisePlan([tasks[0],task('b','codex','SRC/file')],agents,3).mode,'single');
   assert.equal(advisePlan([tasks[0],{...tasks[1],dependsOn:['a']}],agents,3).mode,'single');
   assert.equal(JSON.stringify([tasks,agents]),original);
+});
+
+
+test('attempts split planning, worker, rework and review; unknown tokens are not zeros',()=>{
+  const base:CallEntry={id:'w',role:'worker',model:'irrelevant',attempt:1,channel:'cli',source:'cli',status:'completed',input:3,output:0};
+  const rows=tally([base,base,{...base,id:'retry',attempt:2,source:'estimated',output:2},
+    {...base,id:'plan',role:'planning',source:'unknown',input:undefined,output:undefined},
+    {...base,id:'r',role:'review',source:'mixed',output:undefined}]).rows;
+  const b=usageBreakdown(rows);
+  assert.deepEqual(b.stages,{planning:1,worker:1,rework:1,review:1});
+  assert.deepEqual(b.sources,{reported:1,estimated:1,mixed:1,unknown:1});
+  assert.equal(b.missing,2);
+  assert.equal(b.output,2);assert.equal(usageBreakdown([rows[2]]).input,null);
+  assert.equal(usageBreakdown([base]).output,0);
 });
