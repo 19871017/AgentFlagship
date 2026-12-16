@@ -1,5 +1,7 @@
 # AgentFlagship · v1.5.0-beta.1 候选版
 
+[v1.5.0 Beta 1 版本说明](./docs/releases/v1.5.0-beta.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
+
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
 >
