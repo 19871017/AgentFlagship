@@ -1,8 +1,8 @@
-# AgentFlagship · v1.6.5 桌面版
+# AgentFlagship · v1.6.6 桌面版
 
 **把一个 Git 项目交给多个编程 CLI：先由你拍板，再分工作树执行，最后按每条需求核对提交和测试。** 中断时，只接力未完成的部分。
 
-[下载 AgentFlagship-1.6.5-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.5/AgentFlagship-1.6.5-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.5/SHA256SUMS) · [版本说明](./docs/releases/v1.6.5.md) · [English](./README.en.md) · [MIT](./LICENSE)
+[下载 AgentFlagship-1.6.6-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.6/AgentFlagship-1.6.6-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.6/SHA256SUMS) · [版本说明](./docs/releases/v1.6.6.md) · [English](./README.en.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS Apple Silicon · 仅本地 ad hoc 签名，未经 Apple 公证。先核对安装说明和校验值。
 
@@ -36,9 +36,11 @@ node --test examples/last-seat/seat.test.mjs
 
 先核对方案，再决定是否批准。默认并行 3 项，可设 1–6 项；每阶段最多 12 项。双成员并行要有两名适配且可用的成员、无未完成前置依赖、写入范围不冲突。可接入 Claude Code、Codex CLI、Gemini CLI 等本机工具或配置 API。识别到工具不等于该工具已登录、可担当任何角色或已通过真机测试。
 
+[接续演练与离线自测报告](./docs/selftest/v1.6.6.md) · 30 次演练、15 道独立判定题、5 项宿主回归和 3 场压力题。模型由本地替身代替，不是用户成功率。
+
 ## 安装与升级
 
-下载上面的 DMG 和 SHA256SUMS，放在同一目录运行 `shasum -a 256 -c SHA256SUMS`。确认输出为 `AgentFlagship-1.6.5-arm64.dmg: OK` 才继续。退出旧版，备份 `~/.agenthub/`，打开镜像，把应用拖入「应用程序」。若要降级，请恢复与旧版匹配的备份。
+下载上面的 DMG 和 SHA256SUMS，放在同一目录运行 `shasum -a 256 -c SHA256SUMS`。确认输出为 `AgentFlagship-1.6.6-arm64.dmg: OK` 才继续。退出旧版，备份 `~/.agenthub/`，打开镜像，把应用拖入「应用程序」。若要降级，请恢复与旧版匹配的备份。
 
 - **macOS 首次打开（未使用 Developer ID 签名，未经 Apple 公证）**：个人自用构建不做付费公证。本地 ad hoc 签名不证明开发者身份。只在确认安装包来自本仓库 Release 且 SHA-256 与该版本公布的校验值一致后，才考虑以下操作；没有可核对的校验值、校验失败或怀疑包已损坏时请停止，改从源码构建。如果只是 macOS 隔离提示，确认信任后可仅移除这个应用的隔离属性，不要关闭系统安全检查：
   ```bash

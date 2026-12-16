@@ -1,0 +1,796 @@
+{
+  "scope": "offline self-test; simulated workers and reviews; real Git and SQLite",
+  "version": "1.6.6",
+  "protocol": {
+    "protocolHash": "1f4967455395a72cb84542e933fef41d0f2608c73b568b9f6f2fcf1f369d90f6",
+    "controls": "f630c61300097770a5c95f0a87b4389f54c8205b7ab64cfa0b0b036e0f656366"
+  },
+  "summary": {
+    "eligible": 30,
+    "passed": 30,
+    "rate": 1,
+    "medianMs": 2108.5,
+    "p95Ms": 2415,
+    "maxMs": 2444,
+    "controls": 15,
+    "hostRegressions": 5,
+    "stress": 3,
+    "failed": 0,
+    "skippedInSuites": 0,
+    "excluded": [
+      "paid comparison",
+      "external user study"
+    ]
+  },
+  "drills": [
+    {
+      "route": "resume",
+      "round": 1,
+      "elapsedMs": 2415,
+      "base": "d3a5b45971073dd763fd9cc42c4239f9a5e2c9cd",
+      "reused": "81f670e0427a9ae331366df012bd6b0a186c492a",
+      "candidate": "1a5e68913eefec7c33fc025d4c69fa8f687d6e67",
+      "target": "1a5e68913eefec7c33fc025d4c69fa8f687d6e67",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "1a5e68913eefec7c33fc025d4c69fa8f687d6e67"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "restart",
+      "round": 1,
+      "elapsedMs": 2444,
+      "base": "d7e5ac48ce539728a963c79d3b3da7ac8e40103b",
+      "reused": "3e3c97dc2d9cc21ddf04a1bd3003e7860565c745",
+      "candidate": "c5b62c5ac77ea1b052fead49756cd7710b2c61ed",
+      "target": "c5b62c5ac77ea1b052fead49756cd7710b2c61ed",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "c5b62c5ac77ea1b052fead49756cd7710b2c61ed"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "manual",
+      "round": 1,
+      "elapsedMs": 1995,
+      "base": "5d7611427d3dbd9e2fd29bcef7605b169261fa3a",
+      "reused": "34d72ab51fef2e778d443370dd47e8fde77d687b",
+      "candidate": "0c03831da044dc23bb51de6ddd7e6c6c2e361a84",
+      "target": "0c03831da044dc23bb51de6ddd7e6c6c2e361a84",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "0c03831da044dc23bb51de6ddd7e6c6c2e361a84"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "draft-new",
+      "round": 1,
+      "elapsedMs": 2071,
+      "base": "b9748ee860a76d9851abb4e19ca1dc7683fdf871",
+      "reused": "522692799c8f86baa669d515412c82175d7b5fd7",
+      "candidate": "9e59ff14b4b33c9a1671b451f6a57d2f49fd8554",
+      "target": "9e59ff14b4b33c9a1671b451f6a57d2f49fd8554",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "9e59ff14b4b33c9a1671b451f6a57d2f49fd8554"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "801c958d53ea2a1e269c298f145600f60dab6ad558576dbd2153855f531de48c"
+    },
+    {
+      "route": "draft-tracked",
+      "round": 1,
+      "elapsedMs": 2070,
+      "base": "9bf72917c2f7bb6744f629ab6915c514041cd54e",
+      "reused": "eb3c530ad1cf91ebc9de7e3b472339d025fc4e1f",
+      "candidate": "cbdcfdf94dcad954f1238db65677fe4f1391edce",
+      "target": "cbdcfdf94dcad954f1238db65677fe4f1391edce",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "cbdcfdf94dcad954f1238db65677fe4f1391edce"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "8834ca6d557f9de452ba09907ccf2647e5585e89c6be43607f68e9ae2396cc64"
+    },
+    {
+      "route": "resume",
+      "round": 2,
+      "elapsedMs": 2288,
+      "base": "c58e6e0946a8d7483e1e602bfe42393e12bad6ca",
+      "reused": "163937896416787aa03caaaff851d35edd4e2add",
+      "candidate": "c20c7f75a5527395af3d46164cc5dc4c240653c7",
+      "target": "c20c7f75a5527395af3d46164cc5dc4c240653c7",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "c20c7f75a5527395af3d46164cc5dc4c240653c7"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "restart",
+      "round": 2,
+      "elapsedMs": 2265,
+      "base": "70666c9228485c220b37d2058d566161c534fc33",
+      "reused": "0944c8464c472b1ae8fdd0046d9aa9ce78b5c512",
+      "candidate": "99fd2c143f57fb951901cb9bfaf044e5d1c05aca",
+      "target": "99fd2c143f57fb951901cb9bfaf044e5d1c05aca",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "99fd2c143f57fb951901cb9bfaf044e5d1c05aca"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "manual",
+      "round": 2,
+      "elapsedMs": 1947,
+      "base": "80ddbdcfda6d183981526ac564445e7c6d7eef24",
+      "reused": "1371ebf567390f7542eb53584c389ed06969d0d9",
+      "candidate": "040bc1109fee8db940ddbc209358d303050b376b",
+      "target": "040bc1109fee8db940ddbc209358d303050b376b",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "040bc1109fee8db940ddbc209358d303050b376b"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "draft-new",
+      "round": 2,
+      "elapsedMs": 2092,
+      "base": "25170ef0e2fda651fe17f2c4e2b8af75534d9cfc",
+      "reused": "7e3ed98c3d578a7b7bbd29d8adb9f9ddf7b07ae0",
+      "candidate": "92350fc009126732837ebc01da8b412a305edbfd",
+      "target": "92350fc009126732837ebc01da8b412a305edbfd",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "92350fc009126732837ebc01da8b412a305edbfd"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "87aaa62d54fb3adfbfdf9268707d9e411f0951d0db90829c81ce4118e4864195"
+    },
+    {
+      "route": "draft-tracked",
+      "round": 2,
+      "elapsedMs": 2096,
+      "base": "08d3931cb221c8e668a128b6e6922570b4a9a426",
+      "reused": "c4032fda975601afc9022a07614ec908e63f2b78",
+      "candidate": "f41fab5bc7aa067265bceeca89541512b4047373",
+      "target": "f41fab5bc7aa067265bceeca89541512b4047373",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "f41fab5bc7aa067265bceeca89541512b4047373"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "9bf0df2be46c9c088ef49f49f31395df28c2a04e5db5d75b27710d6b18db5c68"
+    },
+    {
+      "route": "resume",
+      "round": 3,
+      "elapsedMs": 2279,
+      "base": "5b5a7ced079be996594c7c62d884fb1ec38ed0d7",
+      "reused": "598889457fca9a99251b191d061a35165e4955bc",
+      "candidate": "fcc46c477b703e5f918e6bca949113e9c7c02c67",
+      "target": "fcc46c477b703e5f918e6bca949113e9c7c02c67",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "fcc46c477b703e5f918e6bca949113e9c7c02c67"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "restart",
+      "round": 3,
+      "elapsedMs": 2276,
+      "base": "8920f0caeceb4c1b41f56268f5ba655588916bb9",
+      "reused": "818363bfa1ff5fe3f99f71efb7cb0c089a36d2b2",
+      "candidate": "6ca2dabd5b2bf22c5f90f28736fb6d6dc538df36",
+      "target": "6ca2dabd5b2bf22c5f90f28736fb6d6dc538df36",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "6ca2dabd5b2bf22c5f90f28736fb6d6dc538df36"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "manual",
+      "round": 3,
+      "elapsedMs": 1989,
+      "base": "c79e42d9d6120cf8e60c209bf6b8d8635f5ad227",
+      "reused": "18f1833093608755b03e4033a388cc4b7c2e47f2",
+      "candidate": "9d82e81a35642959f585d38e756abb7e4c28daf2",
+      "target": "9d82e81a35642959f585d38e756abb7e4c28daf2",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "9d82e81a35642959f585d38e756abb7e4c28daf2"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "draft-new",
+      "round": 3,
+      "elapsedMs": 2124,
+      "base": "3a61f198cc8cfabf8f4176c8276af2727eb7194c",
+      "reused": "4deec090850ce3d7fed5b862507bd2a2cf47cb03",
+      "candidate": "7e5d787ee3a68d6c411ea168857dfbd12e58abaa",
+      "target": "7e5d787ee3a68d6c411ea168857dfbd12e58abaa",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "7e5d787ee3a68d6c411ea168857dfbd12e58abaa"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "639c1b46a398ea7a563ca06fa624812b3107e5d15b3a33c6335959f1532bbc4e"
+    },
+    {
+      "route": "draft-tracked",
+      "round": 3,
+      "elapsedMs": 2075,
+      "base": "72591bb1a80d70685d96100a962b7db4002cbae3",
+      "reused": "da9c85e72ccd82cf1b8d8d017f533645a8783f90",
+      "candidate": "9e39c6282a63cdc884963a4d37b22c1ba3a637d1",
+      "target": "9e39c6282a63cdc884963a4d37b22c1ba3a637d1",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "9e39c6282a63cdc884963a4d37b22c1ba3a637d1"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "7984d35b2cab16200f00cb8897e57ee85e821c764dd6035dc3557ee46b1ffd3b"
+    },
+    {
+      "route": "resume",
+      "round": 4,
+      "elapsedMs": 2262,
+      "base": "5df65e3d8a983f834a529a570bd65852248b6d59",
+      "reused": "a3587b39a7f94134983df9fcec2a193890e11b55",
+      "candidate": "584780532cfbcaa2756596aa12a71da9e2f5253c",
+      "target": "584780532cfbcaa2756596aa12a71da9e2f5253c",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "584780532cfbcaa2756596aa12a71da9e2f5253c"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "restart",
+      "round": 4,
+      "elapsedMs": 2266,
+      "base": "31b7560c1104033dcfab5cf563d6d1fca51d13df",
+      "reused": "10d268aecf2ca1b125154230ca24d28d48006c69",
+      "candidate": "e0b9eb3a46ff26d61767ee2082ae84178eefca73",
+      "target": "e0b9eb3a46ff26d61767ee2082ae84178eefca73",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "e0b9eb3a46ff26d61767ee2082ae84178eefca73"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "manual",
+      "round": 4,
+      "elapsedMs": 2005,
+      "base": "0d7238ef3738c29b13d439b0cf51bc2dc848655c",
+      "reused": "eedb5b243def51a8e3d3dbe3f6aaaa8f9994f109",
+      "candidate": "feabd6f6bd6b3bacf814a9836a565750ac0e2408",
+      "target": "feabd6f6bd6b3bacf814a9836a565750ac0e2408",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "feabd6f6bd6b3bacf814a9836a565750ac0e2408"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "draft-new",
+      "round": 4,
+      "elapsedMs": 2063,
+      "base": "0fabe1a085c4d4d2a0a03db4aaa75993ba874bcc",
+      "reused": "160528de899378ff17e1c072c71e5849378d90e7",
+      "candidate": "780d56acd55c996d03e1873fa83e53d4bda4d733",
+      "target": "780d56acd55c996d03e1873fa83e53d4bda4d733",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "780d56acd55c996d03e1873fa83e53d4bda4d733"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "324c541c2b08b0114866f53a81a4cb130b66dd2248fee93a03131733f98c7da5"
+    },
+    {
+      "route": "draft-tracked",
+      "round": 4,
+      "elapsedMs": 2092,
+      "base": "1263a4aba4faa0fa566bf16318c909f8c855cdbe",
+      "reused": "64ccba889abbd8e139761efb15ee699ef5cb767a",
+      "candidate": "04ef442af50f57d92f7b9c2224a05a127a4da9c8",
+      "target": "04ef442af50f57d92f7b9c2224a05a127a4da9c8",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "04ef442af50f57d92f7b9c2224a05a127a4da9c8"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "baaade45dacbf7a2c84a61ed5225b3786ee0b7f0ca4df96028ce8d1f0a5ae462"
+    },
+    {
+      "route": "resume",
+      "round": 5,
+      "elapsedMs": 2278,
+      "base": "2ed693a978d2df9afb70534dd68b32f6f9f9795d",
+      "reused": "b42cc2ce1ef7c408d7ff14845baf3c99593f8766",
+      "candidate": "f523dd9f6ba912957351088364a6851a25c35c40",
+      "target": "f523dd9f6ba912957351088364a6851a25c35c40",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "f523dd9f6ba912957351088364a6851a25c35c40"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "restart",
+      "round": 5,
+      "elapsedMs": 2303,
+      "base": "cca18ec059d8f88d1aecca8bb67607aa33c90d9c",
+      "reused": "658cb60cac23f7aba61ec158eeadb921744e7310",
+      "candidate": "62063651d9a1bd3435bf5adbb8816677cdcd27c2",
+      "target": "62063651d9a1bd3435bf5adbb8816677cdcd27c2",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "62063651d9a1bd3435bf5adbb8816677cdcd27c2"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "manual",
+      "round": 5,
+      "elapsedMs": 1968,
+      "base": "f24dc4f305eb879aad22bc44922a0306909ed5dd",
+      "reused": "cabb4e15d39ce25cc985563db59ed09790c1a21d",
+      "candidate": "909a0a5d9e6bdf769310c7d0ddb765693a074c4d",
+      "target": "909a0a5d9e6bdf769310c7d0ddb765693a074c4d",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "909a0a5d9e6bdf769310c7d0ddb765693a074c4d"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "draft-new",
+      "round": 5,
+      "elapsedMs": 2095,
+      "base": "958783328823a2c92c03f07dc1326d07778ca63f",
+      "reused": "a05c342e1087f89907c4ede3e4e29121d93f93af",
+      "candidate": "f850f9f7ae034dd083fe4ea0f5adaeddf56c8245",
+      "target": "f850f9f7ae034dd083fe4ea0f5adaeddf56c8245",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "f850f9f7ae034dd083fe4ea0f5adaeddf56c8245"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "9cc785292b39b2c920212312150e27f483d05cec4ee8efe4f9fb78693559d934"
+    },
+    {
+      "route": "draft-tracked",
+      "round": 5,
+      "elapsedMs": 2097,
+      "base": "cfdd7bb093fb1795df2c322c508d3c8152201444",
+      "reused": "0e1275c2fde5772320a314c3bf92346d789c2b9b",
+      "candidate": "a3ea612868c62746214478d119642fc3abc2ce5e",
+      "target": "a3ea612868c62746214478d119642fc3abc2ce5e",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "a3ea612868c62746214478d119642fc3abc2ce5e"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "87847a793413ed9d5a228f2e5ba646cd303f7a09d0d64235326d6c45cf41c6bd"
+    },
+    {
+      "route": "resume",
+      "round": 6,
+      "elapsedMs": 2265,
+      "base": "c594be12c0a1228f7b6824b9c2c058638c52b5c5",
+      "reused": "b8a01c30d7455b4e43a80148234acfc22a05e4d4",
+      "candidate": "7223ccc2a9ebc442b17ec5496d37cddab7a375cb",
+      "target": "7223ccc2a9ebc442b17ec5496d37cddab7a375cb",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "7223ccc2a9ebc442b17ec5496d37cddab7a375cb"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "restart",
+      "round": 6,
+      "elapsedMs": 2327,
+      "base": "a58060a9769d18478a035eb4868cdceb72c627d6",
+      "reused": "734b8436befc10ee4960b0c4a3935e1b61afe31f",
+      "candidate": "2480983bc8f9744f55f13518ae28a5849581a18c",
+      "target": "2480983bc8f9744f55f13518ae28a5849581a18c",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "2480983bc8f9744f55f13518ae28a5849581a18c"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "manual",
+      "round": 6,
+      "elapsedMs": 1989,
+      "base": "400b86e8effbf17338fecaf0ae6fc1b4c3a2a57d",
+      "reused": "07ecb4bdc1f156fbdec779eab4100a0865e73d65",
+      "candidate": "90d0909ed34ffbab7f4dc767da533d5d607da144",
+      "target": "90d0909ed34ffbab7f4dc767da533d5d607da144",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "90d0909ed34ffbab7f4dc767da533d5d607da144"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": null
+    },
+    {
+      "route": "draft-new",
+      "round": 6,
+      "elapsedMs": 2120,
+      "base": "d4ba891fda4acbc22852469a76a00c5a5b5ad3b3",
+      "reused": "51cd30e414917c3080f99cee1c870f0db2b6f0d5",
+      "candidate": "411537719947c52e4e9244c652c05444ec3f5344",
+      "target": "411537719947c52e4e9244c652c05444ec3f5344",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "411537719947c52e4e9244c652c05444ec3f5344"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "ead285cdab1a79c1766a923de08c036e8156f8c4d09f11f89607c2be06a1aced"
+    },
+    {
+      "route": "draft-tracked",
+      "round": 6,
+      "elapsedMs": 2136,
+      "base": "a5506b11c94af4cb19857b3d89d0bd3cc058fdc0",
+      "reused": "7d283cef0c22c031ac0fc14e00f9a4804a04c370",
+      "candidate": "d27a95d4f4729df6f46f2f56d9ff9c7b2a058270",
+      "target": "d27a95d4f4729df6f46f2f56d9ff9c7b2a058270",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "d27a95d4f4729df6f46f2f56d9ff9c7b2a058270"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "ed94ee2877d33de53601fa5e430e5471df4f9bf6f8196f4ea048b368a97a9257"
+    }
+  ],
+  "stress": [
+    {
+      "route": "draft-tracked",
+      "round": 0,
+      "elapsedMs": 2123,
+      "base": "a47126acbe1248bd33f20bc172f30db67c7cea61",
+      "reused": "c99fa6c924cac96fbff35694b02ce6d898be9fad",
+      "candidate": "adf6836f4511801015f2527c580bfeb246feaf41",
+      "target": "adf6836f4511801015f2527c580bfeb246feaf41",
+      "calls": [
+        "api",
+        "docs"
+      ],
+      "reviews": [
+        "adf6836f4511801015f2527c580bfeb246feaf41"
+      ],
+      "cards": 1,
+      "headUpdates": 1,
+      "draftSha256": "bcc17759a4a06d5cbfcef0a51abbc241b5530c04f8647cfa083bab2457b2d0fa",
+      "scenario": "draft",
+      "humanMinutes": null,
+      "branchLookups": null
+    },
+    {
+      "scenario": "contract",
+      "calls": [
+        "api",
+        "help",
+        "consumer",
+        "api",
+        "consumer"
+      ],
+      "reviewed": [
+        "497894210c408979c8b7c72b8cce2e4ac4ca2b7f",
+        "cda8ef514fa510747012b7edebcc2acd3cb6ea3e"
+      ],
+      "checks": [
+        {
+          "name": "test",
+          "exitCode": 0,
+          "status": "passed"
+        },
+        {
+          "name": "typecheck",
+          "exitCode": 0,
+          "status": "passed"
+        }
+      ],
+      "preflights": [
+        [
+          "test:passed",
+          "typecheck:passed"
+        ],
+        [
+          "test:passed",
+          "typecheck:passed"
+        ]
+      ],
+      "downstream": [
+        "consumer"
+      ],
+      "oldConsumerRejected": true
+    },
+    {
+      "scenario": "environment",
+      "candidate": "022c42e0da295add52ddec9004172ad372a0d866",
+      "prepared": "022c42e0da295add52ddec9004172ad372a0d866",
+      "target": "ea58df5bd986d408307a6401143145c2a57e2a6e",
+      "initial": [
+        {
+          "name": "test",
+          "exitCode": 1,
+          "status": "missing"
+        }
+      ],
+      "verified": [
+        {
+          "name": "test",
+          "exitCode": 0,
+          "status": "passed"
+        }
+      ],
+      "calls": [
+        "api"
+      ],
+      "reviews": [
+        "022c42e0da295add52ddec9004172ad372a0d866"
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "id": "A1",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "A2",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "A3",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "A4",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "A5",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "B1",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "B2",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "B3",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "B4",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "B5",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "C1",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "C2",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "C3",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "C4",
+      "weak": 1,
+      "reference": 0
+    },
+    {
+      "id": "C5",
+      "weak": 1,
+      "reference": 0
+    }
+  ],
+  "hosts": [
+    {
+      "id": "D1",
+      "test": "managed-run",
+      "pattern": "两阶段 draft",
+      "exit": 0
+    },
+    {
+      "id": "D2",
+      "test": "managed-run",
+      "pattern": "两阶段 prepare",
+      "exit": 0
+    },
+    {
+      "id": "D3",
+      "test": "acceptance",
+      "pattern": "AF14–15",
+      "exit": 0
+    },
+    {
+      "id": "D4",
+      "test": "recovery-matrix",
+      "pattern": "快进后未记账 · 独立恢复 1/3",
+      "exit": 0
+    },
+    {
+      "id": "D5",
+      "test": "recovery-matrix",
+      "pattern": "接续拒绝失效证据：advanced",
+      "exit": 0
+    }
+  ]
+}
