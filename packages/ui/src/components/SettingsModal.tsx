@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
+  FlaskConical,
   CheckCircle2,
   Cpu,
   Download,
@@ -1438,6 +1439,8 @@ const CliStoreTab: React.FC = () => {
 // 主设置弹窗外壳（清晰分组导航 + 一眼看懂的页头 + 三态外观）
 // ============================================================================
 
+const BenchmarkTab = React.lazy(() => import('./BenchmarkTab').then(module => ({default:module.BenchmarkTab})));
+
 interface NavGroup {
   groupLabel: string;
   items: { key: SettingsTab; label: string; icon: React.ReactNode }[];
@@ -1462,6 +1465,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     groupLabel: '运行洞察',
     items: [
+      { key: 'bench', label: '评测工作台', icon: <FlaskConical className="w-3.5 h-3.5" /> },
       { key: 'dispatch', label: '派单与能耗', icon: <MessageSquareText className="w-3.5 h-3.5" /> },
       { key: 'update', label: '关于与更新', icon: <RefreshCw className="w-3.5 h-3.5" /> },
     ],
@@ -1489,6 +1493,10 @@ const TAB_HEADER_META: Record<SettingsTab, { title: string; subtitle: string }> 
     title: '本地中转网关',
     subtitle: '扫描并导入 Magpie / CC Switch 等本机代理通道，统一调配可用模型',
   },
+  bench: {
+    title: '评测工作台',
+    subtitle: '离线核对三组试验 · 不上传记录，不启动模型，不改派成员',
+  },
   dispatch: {
     title: '派单与省流统计',
     subtitle: '查看主控派单历史上下文、Token 节省比例与代码索引诊断收益',
@@ -1513,7 +1521,7 @@ const UpdateTab: React.FC = () => {
   });
   const [checking, setChecking] = useState(false);
   const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
-  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.5.0-beta.1'));
+  const [currentVersion, setCurrentVersion] = useState(normalizeAppVersion('1.5.0-beta.2'));
 
   useEffect(() => {
     let cancelled = false;
@@ -1798,6 +1806,11 @@ export const SettingsModal: React.FC = () => {
                 {activeTab === 'providers' && <ProvidersTab />}
                 {activeTab === 'relays' && <LocalRelaysTab />}
                 {activeTab === 'routing' && <RoutingPolicyTab />}
+                {activeTab === 'bench' && (
+                  <React.Suspense fallback={<p role="status">载入本地评测协议…</p>}>
+                    <BenchmarkTab />
+                  </React.Suspense>
+                )}
                 {activeTab === 'dispatch' && <DispatchLogsTab />}
                 {activeTab === 'skills' && <SkillsTab />}
                 {activeTab === 'cli' && <CliStoreTab />}

@@ -8,6 +8,82 @@ out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp())
 out.mkdir(exist_ok=True,parents=True)
 cases=['ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
 
+def verify_bench(page,width):
+    page.locator('[data-testid=rail-settings-button]:visible').first.click()
+    page.get_by_test_id('settings-tab-bench').click()
+    desk=page.get_by_test_id('bench-desk')
+    expect(desk).to_contain_text('0 / 15 已记录')
+    expect(desk).to_contain_text('未启动')
+    def download(name):
+        with page.expect_download() as dl:
+            desk.get_by_role('button',name=name).click()
+        return json.loads(dl.value.path().read_text())
+    def upload(data):
+        desk.locator('input[type=file]').set_input_files({'name':'private.json','mimeType':'application/json',
+            'buffer':json.dumps(data).encode() if not isinstance(data,bytes) else data})
+    def cli(*args):
+        return json.loads(subprocess.check_output(['node','scripts/bench/run.mjs',*args],cwd=root))
+    assert download('空白模板')==cli('template','pilot')
+    legacy=cli('template','pilot')
+    legacy['protocolHash']='48dcd211d92357c8cc3d19b05b0dbb1b641202d1825e585293c2ba7683c1816e'
+    upload(legacy)
+    expect(desk).to_contain_text('Beta 1 · 只读归档')
+    assert download('导出脱敏汇总')['next']['hold']
+    desk.get_by_text('清空视图').click()
+    desk.get_by_role('button',name='正式 · 180 次').click()
+    assert download('空白模板')==cli('template','full')
+    desk.get_by_text('逐题对照 · 20 题').click()
+    expect(desk.get_by_test_id('bench-matrix').locator('tbody tr')).to_have_count(20)
+    desk.get_by_text('逐题对照 · 20 题').click()
+    desk.get_by_role('button',name='试跑 · 15 次').click()
+    desk.get_by_text('为新模板填写三组预算').click()
+    expect(desk.get_by_text('导出预算模板')).to_be_disabled()
+    for field in desk.get_by_role('spinbutton').all():
+        field.fill('40')
+    template=download('导出预算模板')
+    assert not template['approved'] and template['limits']['fixed']['calls']==40
+    desk.get_by_text('为新模板填写三组预算').click()
+    page.wait_for_timeout(250)
+    page.screenshot(path=str(out/f'bench-blank-{width}.png'))
+    # Synthetic input for testing the offline inspector only. Never run an external tool.
+    template['approved']=True
+    record=template['records'][0]
+    record.update(status='completed',firstPass=True,finalPass=True,checks=[0],calls=1,elapsedSeconds=20,
+        currency='CNY',cost=0.5,humanMinutes=1,usageSource='DO_NOT_EXPORT',models='DO_NOT_EXPORT',
+        environment='demo',baseSha='a'*40,candidateSha='b'*40,targetSha='b'*40,evidence='/DO_NOT_EXPORT',
+        reviewer='DO_NOT_EXPORT',lostChanges=False,unneededDispatch=False,duplicateCard=False,criticalMiss=False)
+    upload(template)
+    expect(desk).to_contain_text('下一条：A1 · 固定组合')
+    expect(desk).to_contain_text('1 / 15 已记录')
+    record.update(duplicateCard=True,cost=None)
+    upload(template)
+    expect(desk).to_contain_text('停止试验')
+    expect(desk).to_contain_text('金额未知')
+    desk.get_by_text('需核对 1 条记录').click()
+    expect(desk).to_contain_text('#1 · A1')
+    page.screenshot(path=str(out/f'bench-stop-{width}.png'))
+    desk.get_by_label('比较题型').select_option('D')
+    expect(desk).to_contain_text('0 / 2')
+    desk.get_by_text('逐题对照 · 5 题').click()
+    expect(desk.get_by_test_id('bench-matrix').locator('tbody tr').first).to_contain_text('通过')
+    summary=download('导出脱敏汇总')
+    assert 'DO_NOT_EXPORT' not in json.dumps(summary)
+    assert summary['decision']=='stop' and summary['next']['hold'] and not summary['autoRouting']
+    with tempfile.TemporaryDirectory() as t:
+        sheet=Path(t)/'test.json'
+        sheet.write_text(json.dumps(template))
+        assert cli('summary',str(sheet))==summary
+    for data,reason in [(dict(template,protocolHash='bad'),'指纹'),(b'invalid','无法读取 JSON'),(b'a'*2097153,'超过 2 MiB')]:
+        upload(data)
+        expect(desk.get_by_role('alert')).to_contain_text(reason)
+        expect(desk).to_contain_text('1 / 15 已记录')
+        expect(desk.get_by_text('导出脱敏汇总')).to_be_disabled()
+    desk.get_by_text('清空视图').click()
+    expect(desk).to_contain_text('0 / 15 已记录')
+    assert desk.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    print('PASS local benchmark: templates, legacy, caps, CLI parity, abort, private data, bad files',width,flush=True)
+    page.keyboard.press('Escape')
+
 def verify(browser, case):
     with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp:
         with socket.socket() as sock:
@@ -27,6 +103,8 @@ def verify(browser, case):
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
                 page.goto(url,wait_until='domcontentloaded')
                 page.get_by_text('内核已连接',exact=True).first.wait_for()
+                if case=='EMPTY':
+                    verify_bench(page,width)
                 if case=='ADVICE':
                     preview=page.get_by_test_id('route-preview')
                     expect(preview).to_contain_text('可双成员并行')
@@ -139,6 +217,6 @@ def verify(browser, case):
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     try:
-        for case in cases: verify(browser,case)
+        for case in (['EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
     finally:
         browser.close()

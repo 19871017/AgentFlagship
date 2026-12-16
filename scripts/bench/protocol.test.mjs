@@ -79,10 +79,99 @@ test('AF22: refuse to advance with no budget, incomplete cost, abort or an exhau
     currency:'USD',lostChanges:false,duplicateCard:false,criticalMiss:false,unneededDispatch:false});
   assert.equal(nextTrial(p).hold,true);
   p.records[0].cost=1;
+  assert.equal(nextTrial(p).hold,true); // amount alone is not evidence
+  Object.assign(p.records[0],{models:'test',environment:'test',reviewer:'fixture',evidence:'record',usageSource:'test',
+    baseSha:'a'.repeat(40),candidateSha:'b'.repeat(40),targetSha:'b'.repeat(40),humanMinutes:1,
+    checks:[0],firstPass:true,finalPass:true});
   assert.equal(nextTrial(p).arm,'fixed');
   p.records[0].status='aborted';
   assert.equal(nextTrial(p).hold,true);
   p.records[0].status='completed';
   p.limits.single.calls=1;
   assert.equal(nextTrial(p).hold,true);
+});
+
+function partial(n=1){
+  const doc=control();
+  doc.records.splice(n,doc.records.length-n,...schedule('full').records.slice(n));
+  return doc;
+}
+test('Beta 2 · 只接受布尔批准；缺证据、非法 SHA 和非整数调用一律暂停',()=>{
+  for(const approved of ['false','true',1,{},false]){
+    const doc=partial(); doc.approved=approved;
+    assert.equal(nextTrial(doc).hold,true);
+  }
+  const doc=partial();
+  assert.deepEqual(nextTrial(doc),{hold:false,manualOnly:true,id:'A1',arm:'fixed',repeat:1});
+  for(const patch of [{baseSha:'a'.repeat(41)},{evidence:' '},{reviewer:null},{checks:[]},{checks:[1]},
+    {firstPass:null},{calls:0.5},{humanMinutes:-1},{currency:'CNY'},{criticalMiss:'false'}]){
+    const bad=structuredClone(doc);
+    Object.assign(bad.records[0],patch);
+    assert.equal(nextTrial(bad).hold,true);
+    assert.equal(report(bad).flagged[0].row,1);
+  }
+  doc.limits.fixed.calls=1.5;
+  assert.equal(nextTrial(doc).hold,true);
+});
+test('Beta 2 · 阶段、题目与顺序不能拼接；旧指纹仅归档',()=>{
+  const doc=partial(2);
+  const previous=structuredClone(doc);
+  previous.protocolHash='48dcd211d92357c8cc3d19b05b0dbb1b641202d1825e585293c2ba7683c1816e';
+  assert.equal(report(previous).legacy,true);
+  assert.equal(nextTrial(previous).hold,true);
+  for(const data of [null,{}, {...doc,stage:'pilot'}, {...doc,records:doc.records.slice(1)},
+    {...doc,protocolHash:'different'}, {...doc,records:[...doc.records].reverse()}])
+    assert.throws(()=>report(data));
+  doc.records[0]=schedule('full').records[0];
+  assert.equal(nextTrial(doc).hold,true);
+  doc.records[0].cost=1;
+  assert.match(report(doc).issues.join(' '),/未运行/);
+});
+test('Beta 2 · 达到上限即停止；某条金额缺失不能掩盖其他记录的超支',()=>{
+  for(const [field,cap] of [['elapsedSeconds','seconds'],['cost','cost'],['calls','calls']]){
+    const doc=partial(6);
+    doc.records[0][field]=doc.limits.single[cap];
+    assert.equal(report(doc).decision,'stop');
+    doc.records.find((r,i)=>i>0 && r.arm==='single')[field]=null;
+    const out=report(doc);
+    assert.equal(out.next.hold,true);
+    assert.equal(out.budgets.single[cap],null);
+    assert.equal(out.decision,'stop');
+  }
+});
+test('Beta 2 · 部分记录也检查版本、基线及环境漂移，禁止中止后继续',()=>{
+  for(const [i,patch] of [[3,{environment:'alt'}],[1,{baseSha:'c'.repeat(40)}],[3,{models:'new'}],
+    [0,{status:'aborted',firstPass:false,finalPass:false,stopReason:'manual'}]]){
+    const doc=partial(6);
+    Object.assign(doc.records[i],patch);
+    assert.equal(nextTrial(doc).hold,true);
+    assert.ok(report(doc).flagged.some(r=>r.row===i+1));
+  }
+});
+test('Beta 2 · 汇总只保留白名单，未知不可改写为零；未执行与失败分开',()=>{
+  const doc=partial();
+  const marker='NEVER_EXPORT';
+  Object.assign(doc.records[0],{evidence:marker,reviewer:marker,models:marker,extra:marker,cost:null});
+  Object.assign(doc.limits.single,{private:marker});
+  const view=report(doc);
+  assert.equal(JSON.stringify(view).includes(marker),false);
+  assert.equal(view.budgets.single.cost,null);
+  assert.equal(view.groups.ABC.single.costPerPass,null);
+  assert.equal(view.groups.ABC.single.failed,0);
+  assert.deepEqual(view.matrix[0].arms.single,['passed','pending','pending']);
+  assert.equal(view.autoRouting,false);
+  doc.records[0].checks=[1];
+  assert.equal(report(doc).groups.ABC.single.pass,0);
+  assert.equal(report(doc).matrix[0].arms.single[0],'unknown');
+});
+
+test('Beta 2 · 小数金额累计触顶，汇总不丢失预算边界',()=>{
+  const doc=partial(6);
+  doc.limits.single.cost=0.3;
+  doc.records[0].cost=0.1;
+  doc.records[5].cost=0.2;
+  const view=report(doc);
+  assert.equal(view.budgets.single.cost,0.3);
+  assert.equal(view.decision,'stop');
+  assert.equal(view.next.hold,true);
 });

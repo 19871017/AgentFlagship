@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.0-beta.1 候选版
+# AgentFlagship · v1.5.0-beta.2 候选版
 
-[v1.5.0 Beta 1 版本说明](./docs/releases/v1.5.0-beta.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.5.0 Beta 2 版本说明](./docs/releases/v1.5.0-beta.2.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -23,6 +23,12 @@
   ```
 
 ---
+
+## v1.5.0-beta.2 · 同一道题，三种派工方式怎么选？
+
+进入 **设置 → 运行洞察 → 评测工作台**，下载 15 条试跑或 180 条正式模板。导入本机 JSON，逐题对照单 CLI、固定组合与人工采纳建议的通过情况、人工时间和可核算费用。实现题与宿主接续分开看；预算触顶、证据缺失或环境变化时，工作台会说明为什么不能继续。
+
+模板默认未批准。工作台不发起付费执行，不改变默认派工。Beta 1 记录仅供查阅。[查看操作和升级说明](./docs/releases/v1.5.0-beta.2.md)
 
 ## v1.5.0-beta.1 · 看清一次交付用了什么
 
