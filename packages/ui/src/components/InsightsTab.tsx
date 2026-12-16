@@ -34,6 +34,29 @@ function Comparison({single,team}:{single:Cohort;team:Cohort}) {
     </tr>)}</tbody>
   </table></div>;
 }
+function ProjectLesson({workspace}:{workspace:string}) {
+  const upsert = useOfficeStore(s=>s.upsertMemory);
+  const [note,setNote] = useState('');
+  const [status,setStatus] = useState<'idle'|'saving'|'saved'|'error'>('idle');
+  async function submit() {
+    if (!note.trim() || status==='saving' || workspace!==useOfficeStore.getState().activeSession?.workspacePath) return;
+    setStatus('saving');
+    try {
+      await upsert({workspacePath:workspace,ruleSummary:note.trim(),category:'experience',pinned:false});
+      setNote(''); setStatus('saved');
+    } catch { setStatus('error'); }
+  }
+  return <details className={card} data-testid="project-lesson">
+    <summary className="cursor-pointer font-medium text-ao-primary">记录项目经验</summary>
+    <p>只保存你确认的经验。后续规划可能引用到模型上下文，请勿填写敏感内容。</p>
+    <textarea aria-label="本次交付经验" className="w-full bg-ao-canvas rounded border border-ao-hairline p-2 my-2" rows={2}
+      placeholder="例如：预约接口修改后，先验证幂等和最后一席并发，再提交验收。" maxLength={400}
+      value={note} disabled={status==='saving'} onChange={e=>{setNote(e.target.value);setStatus('idle');}}/>
+    <button className={action} disabled={!note.trim() || status==='saving'} onClick={()=>void submit()}>保存到当前项目</button>
+    {status==='saved' && <span role="status"> 已保存，下次派工可参考</span>}
+    {status==='error' && <span role="alert"> 保存失败，草稿已保留</span>}
+  </details>;
+}
 function Report({data}:{data:ProjectInsights}) {
   const [role,setRole] = useState('all');
   const [index,setIndex] = useState(0);
@@ -46,6 +69,12 @@ function Report({data}:{data:ProjectInsights}) {
       ['纳入批次',n],['验收通过',single.passed+team.passed],['已合入',single.merged+team.merged],
     ].map(([name,value]) => <div key={name} className={card}>{name}
       <div className="text-xl font-semibold tabular-nums text-ao-primary">{n ? value : '—'}</div></div>)}</div>
+    {data.decisions && <div className={card} data-testid="decision-totals">
+      <h3 className={heading}>派工选择 · 按已确认任务</h3>
+      <p>采纳 {data.decisions.accepted} · 改选 {data.decisions.changed} · 不采纳 {data.decisions.declined}</p>
+      <p>明确锁定后：执行人一致 {data.decisions.followed} · 不一致 {data.decisions.diverged} · 待核对 {data.decisions.pending}</p>
+      <p>含尚未结算的批次。按最近一次有效执行人核对，不代表验收通过。</p>
+    </div>}
     <p>未纳入：未结算或不适用 {excluded.unfinished} · 证据不全 {excluded.incomplete} · 中途换人 {excluded.handoff}</p>
     {!n ? <div className={card}><h3 className={heading}>还没有可统计的交付</h3>
       <p>完成一次有执行回执的代码交付后，重新打开此页或刷新。不需要导入评测表。</p></div> : <>
@@ -79,7 +108,7 @@ function Report({data}:{data:ProjectInsights}) {
     <p>执行时长从首次启动到最后退出，含重试和间隔，不累加并行时间。括号表示有效计时数 / 总数。这里不统计费用，也不代替受控评测。</p>
   </>;
 }
-function SessionReport({id}:{id:string}) {
+function SessionReport({id,workspace}:{id:string;workspace:string}) {
   const [data,setData] = useState<ProjectInsights>();
   const [error,setError] = useState(false);
   const [cycle,refresh] = useState(0);
@@ -97,10 +126,11 @@ function SessionReport({id}:{id:string}) {
       <button className={action} disabled={!data && !error} onClick={()=>{setData(undefined);setError(false);refresh(c=>c+1);}}><RefreshCw size={13}/>刷新</button>
       <button className={action} disabled={!data || !data.profiles.length} onClick={()=>data && save(data)}><Download size={13}/>导出实绩摘要</button>
     </div></div>
+    <ProjectLesson workspace={workspace}/>
     {error ? <p role="alert">无法读取当前项目，请确认内核已更新并刷新。</p> : data ? <Report data={data}/> : <p role="status">正在汇总交付回执…</p>}
   </section>;
 }
 export default function InsightsTab() {
   const session = useOfficeStore(s=>s.activeSession);
-  return session?.workspacePath ? <SessionReport key={JSON.stringify([session.id,session.workspacePath])} id={session.id}/> : <p>请先选择项目会话。</p>;
+  return session?.workspacePath ? <SessionReport key={JSON.stringify([session.id,session.workspacePath])} id={session.id} workspace={session.workspacePath}/> : <p>请先选择项目会话。</p>;
 }

@@ -190,6 +190,11 @@ export const apiClient = {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries`, { cache: 'no-store', headers:{'X-Delivery-View':'1'} });
   },
 
+  dispatchPreview(sessionId:string, planId:string, signal:AbortSignal):Promise<import('@agent-office/shared').DispatchPreview> {
+    return requestJson('/api/sessions/'+encodeURIComponent(sessionId)+'/plan/'+encodeURIComponent(planId)+'/dispatch-preview',
+      {cache:'no-store',signal});
+  },
+
   projectInsights(sessionId: string, signal: AbortSignal): Promise<ProjectInsights> {
     return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/project-insights`, { cache: 'no-store', signal });
   },

@@ -46,6 +46,8 @@ import {
   type ThinkingMode,
 } from '@agent-office/shared';
 import { RouteStageBadge, ThinkingLevelBadge } from './ThinkingLevelBadge';
+import { DispatchAdvice } from './DispatchAdvice';
+import type { DispatchSelection } from '@agent-office/shared';
 import { RoutePreview } from './RunEconomics';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { RecoveryPanel } from './RecoveryPanel';
@@ -1112,6 +1114,12 @@ const PlanApprovalCard: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [cardExpanded, setCardExpanded] = useState(false);
+  const [selection,setSelection]=useState<DispatchSelection>();
+  const choices=selection?.choices ?? [];
+  const locks=Object.fromEntries(choices.flatMap(choice=>{
+    const id=choice.member;
+    return id ? [[choice.taskId,id]] : [];
+  }));
   const [previewBudget,setPreviewBudget]=useState('');
   const overBudget=previewBudget!=='' && (!Number.isInteger(Number(previewBudget)) || Number(previewBudget)<plan.proposedTasks.length);
 
@@ -1186,7 +1194,7 @@ const PlanApprovalCard: React.FC<{
         await revisePlan(plan.planId, '请保留原目标和附件，重新生成可执行方案。', message.id);
         return;
       }
-      await approvePlan(plan.planId, message.id, undefined, plan.revisionCount);
+      await approvePlan(plan.planId, message.id, undefined, plan.revisionCount, selection);
     } finally {
       setSubmitting(false);
     }
@@ -1328,14 +1336,24 @@ const PlanApprovalCard: React.FC<{
 
       {plan.proposedTasks.length > 0 && (
         <div className="px-3.5 py-3">
-          {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget}/>}
+          {isPending && <RoutePreview key={plan.planId+':'+plan.revisionCount} plan={plan} budget={previewBudget} setBudget={setPreviewBudget} locks={locks}/>}
+          {isPending && plan.proposedTasks.length>0 && <DispatchAdvice sessionId={message.sessionId} plan={plan}
+            selection={selection} onChange={setSelection} disabled={submitting}/>}
+          {isPending && selection && <div role="status" className="mt-2 text-xs font-medium text-teal-700 dark:text-teal-300">
+            待确认：{choices.map(c=>c.taskId+' → '+(c.action==='decline'?'不采纳，默认调度':'锁定 '+c.member)).join('；')}
+            <button type="button" className="ml-2 underline" disabled={submitting} onClick={()=>setSelection(undefined)}>清空选择</button>
+          </div>}
+          {!isPending && plan.dispatchDecisions?.map(d=><p key={d.taskId} className="text-xs text-ao-secondary">
+            {d.taskId} · 建议 {d.suggested}（一次回传 {d.first}/{d.tasks}） · {d.action==='accept'?'已采纳':d.action==='change'?'改选 '+d.member:'未采纳'}
+          </p>)}
           <div className="text-[12px] text-ao-muted my-1.5 flex items-center justify-between">
             <span>当前任务拆解</span>
             <span className="font-mono-tabular">{plan.proposedTasks.length} 项</span>
           </div>
           <div className="border border-ao-hairline rounded-md divide-y divide-ao-hairline bg-ao-canvas">
             {plan.proposedTasks.map((task, index) => {
-              const cliTheme = getCliTheme(task.agentId || task.agentName);
+              const worker = isPending && locks[task.id] && typeof locks[task.id] === 'string' ? locks[task.id] : undefined;
+              const cliTheme = getCliTheme(worker || task.agentId || task.agentName);
               return (
                 <div key={task.id} className="px-3 py-2 flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
@@ -1351,8 +1369,8 @@ const PlanApprovalCard: React.FC<{
                           borderColor: cliTheme.borderTint,
                         }}
                       >
-                        <CliBrandIcon agentIdOrName={task.agentId || task.agentName} size={11} />
-                        <span>{task.agentName || task.agentId}</span>
+                        <CliBrandIcon agentIdOrName={worker || task.agentId || task.agentName} size={11} />
+                        <span>{worker ? '待锁定 '+worker : task.agentName || task.agentId}</span>
                       </span>
                       <span className="text-ao-primary font-medium min-w-0 flex-1 break-words">
                         {task.title}
@@ -1432,6 +1450,7 @@ const PlanApprovalCard: React.FC<{
             </form>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
+              {selection && <p className="w-full text-xs text-ao-primary">确认后生效：{choices.map(c=>c.taskId+' → '+(c.member ?? '默认调度')).join('；')}</p>}
               {overBudget && <p role="status" className="w-full text-xs text-amber-700 dark:text-amber-300">试算上限不足。请修改方案，或调整、清空上限后再确认。</p>}
               <button
                 type="button"
@@ -2197,7 +2216,7 @@ export const GroupChat: React.FC = () => {
                   (msg.type === 'PLAN_APPROVAL_CARD' || msg.type === 'SUPERVISOR_PLAN') &&
                   msg.planPayload
                 ) {
-                  return <PlanApprovalCard key={msg.id} message={msg} plan={msg.planPayload} />;
+                  return <PlanApprovalCard key={JSON.stringify([msg.sessionId,msg.id,msg.planPayload.planId,msg.planPayload.revisionCount])} message={msg} plan={msg.planPayload} />;
                 }
 
                 // 3. 主 Agent 工作任务完成汇报卡片（保留完整模型回答与代码块，支持展开全文）
