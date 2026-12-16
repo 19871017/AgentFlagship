@@ -17,6 +17,25 @@ const confirmations = {
 const button = 'min-h-7 px-2.5 rounded-md border border-ao-hairline bg-ao-surface text-ao-primary hover:bg-ao-hover disabled:opacity-50 disabled:cursor-not-allowed';
 const primary = 'min-h-7 px-3 rounded-md bg-ao-btn text-ao-btn-text hover:bg-ao-btn-hover disabled:opacity-50 disabled:cursor-not-allowed';
 
+function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
+  const exits = tasks.filter(t => t.checkpoint);
+  if (!exits.length) return null;
+  const retained = tasks.filter(t => t.status === 'reuse').length;
+  const blocked = tasks.some(t => t.status === 'blocked');
+  return (
+    <section aria-label="断点接力" className="rounded-lg border border-ao-hairline bg-ao-subtle px-3 py-2 space-y-1">
+      <p className="font-medium text-ao-primary">已核对 {retained} 项 · {blocked ? '暂不能续做' : `待执行 ${tasks.length - retained} 项`}</p>
+      {exits.map(t => (
+        <p key={t.id}>
+          {t.title} · {t.checkpoint!.agentId} 退出码 {t.checkpoint!.exitCode} · 接手人 {t.agentId} ·
+          {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 3 次尝试'}
+        </p>
+      ))}
+      <p>只带入已核对的交付，旧工作树中的草稿不带入。换人不重置次数。</p>
+    </section>
+  );
+}
+
 function TaskEvidence({ task }: { task: RecoveryTask }) {
   return (
     <li className="py-2">
@@ -61,7 +80,8 @@ export function RecoveryConfirmation({ preview, action, agentId, onCancel, disab
       {action === 'prepare' && <p>在临时副本运行 npm ci --offline --ignore-scripts，再执行已授权的项目脚本并请求主控复核（可能计费）。副本不是沙箱。不会召回工作成员或自动合入。</p>}
       {action === 'resume' && (
         <>
-          <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '保留旧工作树，按原授权继续。另开尝试会消耗剩余次数。'}合入需要单独确认。</p>
+          <RelaySummary tasks={tasks} />
+          <p>{reviewOnly ? '仅重新验收，保留已核对的交付。' : '按原授权继续。另开尝试会消耗剩余次数，模型调用可能计费。'}合入需要单独确认。</p>
           <ul className="space-y-1">
             {tasks.map(t => (
               <li key={t.id}>
@@ -112,7 +132,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
       <header className="flex items-start gap-2">
         <History className="mt-0.5 w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
         <div className="min-w-0 flex-1">
-          <h3 className="font-semibold text-[13px] text-ao-primary">{preview.goal || '任务批次'} · {suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
+          <h3 className="font-semibold text-[13px] text-ao-primary">{preview.goal || '任务批次'} · {tasks.some(t => t.checkpoint) ? '断点接力' : suggestion ? '调整建议' : preview.phase === 'INTERRUPTED' ? '上次执行中断' : '恢复核对'}</h3>
           {tasks.length > 0 && <p>{tasks.length} 项任务中，{counts.join('，')}</p>}
         </div>
         <button type="button" disabled={loading || !!pending} onClick={() => void refresh()}
@@ -120,6 +140,7 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
           <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />{loading ? '核对中' : '重新核对'}
         </button>
       </header>
+      {decision?.action !== 'resume' && <RelaySummary tasks={tasks} />}
       {preview.reason !== suggestion?.reason && <p>{preview.reason}</p>}
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">核对详情与文件 · {preview.runId} · 修订 {preview.revision}</summary>
@@ -129,13 +150,14 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
       </details>
       {suggestion && (
         <section className="rounded-lg bg-ao-subtle p-2">
-          <p className="text-ao-primary">{{ offline: '等待成员上线', dependency: '检查前置交付', evidence: '补充验收证据' }[suggestion.kind]} · {suggestion.reason}</p>
+          <p className="text-ao-primary">{{ exit: '选择接手人', offline: '核对成员状态', dependency: '检查前置交付', evidence: '补充验收证据' }[suggestion.kind]} · {suggestion.reason}</p>
+          {suggestion.taskId && suggestion.kind === 'exit' && <p>本次可改派：{suggestion.taskId}</p>}
           <p>受影响任务 {suggestion.affected.join('、') || '待核对'} · 保留成果 {suggestion.preserved.join('、') || '暂无'}</p>
           {actions.includes('reassign') && suggestion.alternatives.length > 0 && (
             <select aria-label="选择改派成员" value={member} onChange={event => { setMember(event.target.value); setDecision(null); }}
               disabled={disabled} className="mt-2 max-w-full min-h-7 bg-ao-surface border border-ao-hairline rounded-md p-1">
               <option value="">选择改派成员</option>
-              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{a.name}（{a.id}）</option>)}
+              {suggestion.alternatives.map(a => <option key={a.id} value={a.id}>{a.name === a.id ? a.name : `${a.name}（${a.id}）`}</option>)}
             </select>
           )}
         </section>
@@ -144,9 +166,10 @@ export function RecoveryCard({ preview }: { preview: RecoveryPreview }) {
         <RecoveryConfirmation {...decision} disabled={disabled} onCancel={() => setDecision(null)} />
       ) : actions.length > 0 ? (
         <div className="flex flex-wrap gap-2">
+          {member && actions.includes('resume') && <p className="w-full">请先确认改派，或清空选择后由原成员重试。</p>}
           {actions.map(action => (
             <button key={action} type="button" className={action === 'resume' || action === 'publish' ? primary : button}
-              disabled={disabled || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
+              disabled={disabled || (action === 'resume' && !!member) || (action === 'reassign' && !suggestion?.alternatives.some(a => a.id === member))}
               onClick={() => setDecision({ preview, action, agentId: action === 'reassign' ? member : undefined })}>
               {action === 'resume' && reviewOnly ? '仅重新验收' : actionLabels[action]}
             </button>

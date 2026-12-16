@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { KernelRepository, ManagedRunSnapshot as Snapshot } from '../db/repository.js';
 import { RunIntegration, type RecoveryGitBase } from '../pty/run-integration.js';
 import { validateTaskGraph } from './task-graph.js';
-import { affectedTasks, suggestAdjustment } from './run-adjustment.js';
+import { affectedTasks, suggestAdjustment, canResumeWith } from './run-adjustment.js';
 
 export interface RecoveryInspection {
   preview: RecoveryPreview;
@@ -80,6 +80,13 @@ export class RunRecovery {
     }
     if (!active && run.phase !== 'BLOCKED' && run.phase !== 'NEEDS_REWORK') preview.actions.push('end');
     const invalidated:string[] = [];
+    const exitModels = new Map<string, string>();
+    if (active) {
+      for (const row of rows) {
+        const last = run.attempts?.filter(a => a.taskId === row.id).at(-1);
+        if (row.status === 'pending' && last?.checkpoint) exitModels.set(row.id, last.checkpoint.model);
+      }
+    }
     try {
       const approved = assertApproved(this.repo,run);
       const base = gitBase(run);
@@ -117,7 +124,12 @@ export class RunRecovery {
             throw new Error('原执行线程缺失');
           }
           if (!attempt) continue;
-          if (!attempt.exitedAt || !thread || attempt.threadId !== tid || !inspection.integration) {
+          // 只认可内核保存的排队映射：旧线程有失败回执，新线程没有启动痕迹。
+          const queued = !!tid && !!thread && attempt.checkpoint?.pendingThreadId === tid && run.resumed &&
+            !thread.worktreePath && !thread.receipt && thread.attempt === row.attempts + 1 &&
+            !run.attempts?.some(a => a.threadId === tid);
+          const sourceThread = queued ? this.repo.getThreadById(attempt.threadId) : thread;
+          if (!attempt.exitedAt || !thread || (!queued && attempt.threadId !== tid) || !inspection.integration) {
             row.status='blocked'; row.reason='尚不能确认旧执行器已退出或交付记录不完整';
             row.worktree=attempt.path;
             if (!attempt.after && attempt.path) {
@@ -141,12 +153,24 @@ export class RunRecovery {
             row.worktree=attempt.path;
             row.files=await RunIntegration.inspectAttempt(base,attempt.path,attempt.branch,attempt.input,d=>row.diff=d);
             row.status='retry'; row.reason='已退出，保留旧工作树并另开一次尝试';
+            if (attempt.checkpoint) {
+              if (attempt.checkpoint.kind !== 'cli-exit' || typeof attempt.checkpoint.model !== 'string' ||
+                  !Number.isSafeInteger(attempt.exitCode) || !attempt.exitCode || !locks[row.id] ||
+                  attempt.receipt !== 'FAILED' || !sourceThread || sourceThread.sessionId !== run.sessionId ||
+                  sourceThread.receipt?.status !== 'FAILED' || sourceThread.agentId !== attempt.agentId ||
+                  sourceThread.worktreePath !== attempt.path || sourceThread.status !== 'FAILED') {
+                throw new Error('CLI 退出记录与原任务不一致');
+              }
+              row.checkpoint={agentId:attempt.agentId, exitCode:attempt.exitCode};
+              exitModels.set(row.id, attempt.checkpoint.model);
+              row.reason='未交付，旧工作树仅供核对。续做从已核对的候选开始。';
+            }
           } else throw new Error('交付记录不完整，不能判定是否已集成');
         }
-        const affected = affectedTasks(tasks,invalidated);
+        const affected = affectedTasks(tasks,[...invalidated, ...exitModels.keys()]);
         for (const row of rows) {
           if (row.status === 'blocked') continue;
-          if (affected.has(row.id)) {
+          if (affected.has(row.id) && !row.checkpoint) {
             row.status=row.attempts ? 'retry' : 'waiting'; row.reason='前置或验收输入已变化，需重新执行'; delete row.sha;
           }
           if (row.status !== 'reuse' && !row.remaining) { row.status='blocked'; row.reason='已用尽 3 次尝试'; }
@@ -155,6 +179,9 @@ export class RunRecovery {
           }
         }
         if (rows.some(row=>row.status==='blocked')) preview.reason='有任务无法安全续做，请核对现场';
+        else if (tasks.some(t => exitModels.has(t.id) && !canResumeWith(t, agents.find(a => a.id === locks[t.id]), exitModels.get(t.id)!))) {
+          preview.reason='接手成员不可用或模型费用档已升高，请重新核对成员。';
+        }
         else if (prepare) {
           if (!rows.length || !rows.every(r=>r.status==='reuse') || !inspection.integration) throw new Error('无法复用全部交付');
           preview.actions.push('prepare');
@@ -168,13 +195,13 @@ export class RunRecovery {
           preview.actions.push('resume'); preview.reason=rows.every(r=>r.status==='reuse') ? '只重新验收当前候选，不重做实现' : '继续剩余任务，合入前另行确认';
         }
       }
-      if (!run.dismissed && run.blockReason !== 'MISSING_DEPENDENCY') {
+      if (!run.dismissed && run.blockReason !== 'MISSING_DEPENDENCY' && !rows.some(row=>row.status==='blocked')) {
         const failure = ['BLOCKED','NEEDS_REWORK'].includes(run.phase) ? run.review?.reasons.join('、') || run.summary?.slice(0,200) : undefined;
-        preview.suggestion=suggestAdjustment({tasks,rows,locks,agents,invalidated,failure});
+        preview.suggestion=suggestAdjustment({tasks,rows,locks,agents,invalidated,failure,exitModels});
         if (preview.suggestion) {
           preview.reason=preview.suggestion.reason;
-          preview.actions.push('dismiss');
-          if (!failure && preview.suggestion.kind==='offline' && preview.suggestion.alternatives.length) preview.actions.push('reassign');
+          if (!exitModels.size) preview.actions.push('dismiss');
+          if (!failure && preview.suggestion.alternatives.length) preview.actions.push('reassign');
         }
       }
     } catch (error) {

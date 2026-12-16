@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright, expect
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp())
 out.mkdir(exist_ok=True,parents=True)
-cases=['INSIGHTS','ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
+cases=['RELAY','INSIGHTS','ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
 
 def verify_bench(page,width):
     page.locator('[data-testid=rail-settings-button]:visible').first.click()
@@ -169,6 +169,38 @@ def verify_dispatch(page,url,width):
     assert not page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
     print('PASS project history, lesson, accept, decline, override, reset, approval payload',width,flush=True)
 
+def verify_relay(page, url, width):
+    card=page.locator('article:visible').filter(has=page.get_by_role('heading',name='断点接力'))
+    expect(card).to_have_count(1)
+    expect(card).to_contain_text('已核对 1 项 · 待执行 1 项')
+    expect(card).to_contain_text('worker1 退出码 17')
+    expect(card).to_contain_text('剩余 2 次')
+    card.get_by_label('选择改派成员').select_option('worker2')
+    expect(card.get_by_role('button',name='继续剩余任务')).to_be_disabled()
+    card.scroll_into_view_if_needed()
+    card.screenshot(path=str(out/f'relay-{width}.png'))
+    card.get_by_role('button',name='改派成员',exact=True).click()
+    expect(card).to_contain_text('改派后仍需另行确认续做')
+    with page.expect_response('**/recoveries/*') as response:
+        card.get_by_role('button',name='确认改派').click()
+    assert response.value.ok
+    expect(card).to_contain_text('接手人 worker2')
+    assert len(page.request.get(url+'api/bootstrap').json()['activeSession']['threads'])==2
+    card.get_by_role('button',name='继续剩余任务').click()
+    expect(card).to_contain_text('合入需要单独确认')
+    card.screenshot(path=str(out/f'confirm-{width}.png'))
+    with page.expect_response('**/recoveries/*') as response:
+        card.get_by_role('button',name='确认继续').click()
+    assert response.value.ok
+    expect(card).to_have_count(0)
+    for _ in range(80):
+        rows=page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
+        if len(rows)==3 and any(t['agentId']=='worker2' and t['status']=='DONE' for t in rows):break
+        page.wait_for_timeout(100)
+    assert len(rows)==3 and sum(t['status']=='DONE' for t in rows)==2
+    assert sum(t['title']=='实现预约接口' for t in rows)==1
+    print('PASS relay browser → reassign only → confirm continuation → 1 reused / 1 new',width,flush=True)
+
 def verify(browser, case):
     with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp:
         with socket.socket() as sock:
@@ -180,7 +212,7 @@ def verify(browser, case):
         url=f'http://127.0.0.1:{port}/'
         try:
             assert any(line.startswith('AF_READY') for line in proc.stdout),'fixture did not start'
-            for width in [1280,1440]:
+            for width in ([1280] if case=='RELAY' else [1280,1440]):
                 page=browser.new_page(viewport={'width':width,'height':860},locale='zh-CN')
                 page.set_default_timeout(6000)
                 issues=[]
@@ -188,6 +220,11 @@ def verify(browser, case):
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
                 page.goto(url,wait_until='domcontentloaded')
                 page.get_by_text('内核已连接',exact=True).first.wait_for()
+                if case=='RELAY':
+                    verify_relay(page,url,width)
+                    assert not issues,issues
+                    page.close()
+                    continue
                 if case in ('INSIGHTS','EMPTY'):
                     verify_insights(page,url,width,case=='EMPTY')
                     assert not issues,issues
@@ -309,6 +346,6 @@ def verify(browser, case):
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     try:
-        for case in (['ADVICE'] if '--advice-only' in sys.argv else ['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
+        for case in (['RELAY'] if '--relay-only' in sys.argv else ['ADVICE'] if '--advice-only' in sys.argv else ['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
     finally:
         browser.close()

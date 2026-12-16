@@ -283,3 +283,17 @@ test('旧页请求晚于会话切换时不得覆盖新会话内容', async () =>
   assert.deepEqual(state().messages, messages);
   assert.equal(state().history, undefined);
 });
+
+test('CLI 断点接力：退出码、接手人、剩余次数与二次确认；耗尽后无续做或改派',async()=>{
+  const { RecoveryCard, RecoveryConfirmation } = await vite.ssrLoadModule('/src/components/RecoveryPanel.tsx');
+  const row={...task, checkpoint:{agentId:'old',exitCode:17}, agentId:'new'};
+  const item={...preview,tasks:[preview.tasks[0],row]};
+  const render=p=>renderToStaticMarkup(createElement(RecoveryCard,{preview:p}));
+  const html=render(item);
+  for(const label of ['断点接力','已核对 1 项','待执行 1 项','old 退出码 17','接手人 new','剩余 2 次','草稿不带入']) assert.ok(html.includes(label),label);
+  const confirm=renderToStaticMarkup(createElement(RecoveryConfirmation,{preview:item,action:'resume'}));
+  for(const label of ['换人不重置次数','可能计费','合入需要单独确认','确认继续']) assert.ok(confirm.includes(label),label);
+  const end=render({...item,tasks:[{...row,remaining:0,attempts:3,status:'blocked'}],actions:['end']});
+  assert.match(end,/已用尽 3 次尝试/);
+  assert.doesNotMatch(end,/继续剩余任务|改派成员|确认继续/);
+});

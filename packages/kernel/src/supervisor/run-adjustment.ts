@@ -35,9 +35,21 @@ function available(agent: AgentInfo): boolean {
     (agent.quota?.remainingPercent ?? 100) > 0 && (agent.quota?.remainingTokens ?? 1) > 0;
 }
 
-function alternatives(agents: AgentInfo[], lockedId: string, task: ProposedTask): RecoverySuggestion['alternatives'] {
+function checkpointCeiling(model: string) {
+  return !model || model === 'unknown' || model === 'default-model' ? cost.free : cost[classifyModelTier(model).tier];
+}
+
+export function canResumeWith(task: ProposedTask, agent: AgentInfo | undefined, previousModel: string, route?: string): boolean {
+  if (!agent || !available(agent) || agent.kind !== 'cli' || agent.providerId || !roleMatches(task, agent.id)) return false;
+  const model = route ?? (agent.quota?.modelId?.trim() || agent.modelId?.trim() || 'default-model');
+  return model === previousModel || (model !== 'default-model' && model !== 'unknown' &&
+    cost[classifyModelTier(model).tier] <= checkpointCeiling(previousModel));
+}
+
+export function alternatives(agents: AgentInfo[], lockedId: string, task: ProposedTask, previousModel?: string): RecoverySuggestion['alternatives'] {
   // 无法核对原成员费用档位时，只允许明确标记免费的候选。确认时仍要再次核对路由及授权。
-  const ceiling = modelCost(agents.find(agent => agent.id === lockedId)) ?? cost.free;
+  const ceiling = previousModel === undefined ? modelCost(agents.find(agent => agent.id === lockedId)) ?? cost.free
+    : checkpointCeiling(previousModel);
   return agents.filter(agent => agent.id !== lockedId && roleMatches(task,agent.id) && agent.kind === 'cli' && !agent.providerId &&
     !agent.isSupervisor && agent.status === 'IDLE' && available(agent) && (modelCost(agent) ?? Infinity) <= ceiling)
     .map(agent => ({ id: agent.id, name: agent.displayName }));
@@ -46,6 +58,7 @@ function alternatives(agents: AgentInfo[], lockedId: string, task: ProposedTask)
 export function suggestAdjustment(input: {
   tasks: ProposedTask[]; rows: RecoveryTask[]; locks: Record<string, string>;
   agents: AgentInfo[]; invalidated: string[]; failure?: string;
+  exitModels?: Map<string, string>;
 }): RecoverySuggestion | undefined {
   const { tasks, rows, locks, agents, invalidated, failure } = input;
   const byId = new Map(rows.map(row => [row.id, row]));
@@ -53,11 +66,17 @@ export function suggestAdjustment(input: {
     const {id} = task;
     const row = byId.get(id);
     if (!row || !['pending', 'retry', 'waiting'].includes(row.status) || !Object.hasOwn(locks, id) || !locks[id]) return false;
+    const model = input.exitModels?.get(id);
+    if (model !== undefined) return !canResumeWith(task, agents.find(a => a.id === locks[id]), model);
     return !agents.some(agent => agent.id === locks[id] && roleMatches(task,agent.id) && available(agent));
   });
-  if (!failure && !offline && !invalidated.length) return undefined;
+  const exits = rows.filter(r => r.status === 'retry' && r.checkpoint);
+  const retry = tasks.find(t => exits.some(r => r.id === t.id && r.checkpoint?.agentId === locks[t.id]));
+  if (!failure && !offline && !retry && !invalidated.length) return undefined;
 
-  const scope = affectedTasks(tasks, offline && !failure ? [...invalidated, offline.id] : invalidated);
+  const roots = [...invalidated, ...exits.map(row => row.id)];
+  if (offline && !failure) roots.push(offline.id);
+  const scope = affectedTasks(tasks, roots);
   const affected = tasks.filter(task => scope.has(task.id)).map(task => task.id);
   const preserved = tasks.filter(task => !scope.has(task.id) && byId.get(task.id)?.status === 'reuse').map(task => task.id);
   const evidence = (reason: string): RecoverySuggestion => ({ kind: 'evidence', reason, affected, preserved, alternatives: [] });
@@ -72,9 +91,16 @@ export function suggestAdjustment(input: {
   })) return evidence('受影响任务的执行情况尚未核实，请先核对任务记录和执行器状态。');
 
   if (offline) {
-    const choices = alternatives(agents, locks[offline.id], offline);
-    const reason = choices.length ? '锁定成员当前不可用，可等待恢复或单独确认改派。' : '锁定成员当前不可用，暂无符合条件的替代成员，请等待恢复。';
+    const choices = alternatives(agents, locks[offline.id], offline, input.exitModels?.get(offline.id));
+    const reason = input.exitModels?.has(offline.id)
+      ? '接手成员不可用或模型费用档已升高，请核对配置或选择符合条件的成员。'
+      : choices.length ? '锁定成员当前不可用，可等待恢复或单独确认改派。' : '锁定成员当前不可用，暂无符合条件的替代成员，请等待恢复。';
     return { kind: 'offline', taskId: offline.id, affected, preserved, alternatives: choices, reason };
+  }
+  if (retry) {
+    const choices = alternatives(agents, locks[retry.id], retry, input.exitModels?.get(retry.id));
+    return {kind:'exit', taskId:retry.id, affected, preserved, alternatives:choices,
+      reason: choices.length ? '可由原成员重试，或先确认改派给不升费用档的成员。' : '可确认由原成员重试，暂无合适的替代成员。'};
   }
   return { kind: 'dependency', affected, preserved, alternatives: [],
     reason: '交付或验收输入已变化，请确认后只重新处理失效任务及其下游。' };
@@ -82,6 +108,7 @@ export function suggestAdjustment(input: {
 
 // 只允许选择对应阻塞类型的说明，避免自由文本伪造授权、费用或执行结果。
 const explanations = {
+  exit: ['成员进程已退出。', '未交付的修改不会自动带入。'],
   offline: ['指定成员暂时不可用。', '系统会保留原有的成员限制。'],
   dependency: ['依赖旧交付的结论需要重新核对。', '独立任务不受这次输入变化影响。'],
   evidence: ['现有记录不足以支持自动重试。', '请先核对现场再决定下一步。'],
