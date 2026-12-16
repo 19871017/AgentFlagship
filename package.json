@@ -4,7 +4,7 @@
   "private": true,
   "packageManager": "pnpm@12.16.1",
   "engines": { "node": "^22.13.0 || >=24", "pnpm": "12.16.1" },
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n kernel,ui -c green,cyan \"pnpm --filter @agent-office/kernel dev\" \"pnpm --filter @agent-office/ui dev\"",

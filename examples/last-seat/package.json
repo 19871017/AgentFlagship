@@ -1,6 +1,7 @@
 {
   "name": "agentflagship-last-seat",
   "private": true,
+  "license": "MIT",
   "version": "1.0.0",
   "scripts": {"start": "node server.mjs", "test": "node --test seat.test.mjs"}
 }

@@ -1,65 +1,21 @@
-AgentFlagship 个人专属非商业版权许可协议（Personal Non-Commercial License）
+MIT License
 
-Copyright (c) 2026 19871017 (Personal Author). All Rights Reserved.
+Copyright (c) 2026 19871017
 
-================================================================================
-中文声明（Chinese Notice）
-================================================================================
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-1. 版权归属
-   AgentFlagship 完整版程序（包括但不限于本仓库内的全部源代码、UI/品牌视觉资产、
-   文档，以及以任何形式编译或打包发布的桌面客户端应用程序 `.app`、安装镜像 `.dmg`
-   及所有平台二进制分发产物）均归作者个人（GitHub: 19871017）独占所有，受著作权
-   法及相关知识产权法律法规保护。
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-2. 严禁商业用途（Strictly Non-Commercial Use Only）
-   未经作者本人明确的事先书面授权，任何个人、团队、公司、组织或其他商业实体均不得将
-   本完整版程序、其源代码、安装包或任何衍生修改版本用于任何直接或间接的商业用途，
-   包括但不限于：
-   - 商业售卖、转售、租赁、付费订阅或有偿分发；
-   - 作为商业 SaaS 服务、托管平台、盈利工具或商业产品的核心/附属组件进行部署或运营；
-   - 用于企业、公司或商业机构的日常生产开发与商业项目交付；
-   - 去除、隐藏或篡改 AgentFlagship 品牌标识、图标或版权声明后进行二次包装、代打包或盈利推广。
-
-3. 有限个人非商业许可
-   在严格保留本版权声明、品牌标识及作者署名完整无误的前提下，仅允许个人用户出于
-   非商业性的技术学习、学术研究与个人本地体验目的下载、查阅或运行。超出上述范围的
-   任何使用均需提前联系作者获取书面授权。
-
-4. 免责声明
-   本软件按“原样”（AS IS）提供，不附带任何明示或暗示的担保（包括但不限于适销性、
-   特定用途适用性及不侵权担保）。在任何情况下，作者均不对因使用或无法使用本软件而
-   引起的任何直接或间接损失承担责任。
-
-================================================================================
-English Notice
-================================================================================
-
-1. Ownership
-   The complete AgentFlagship software—including all source code, UI and brand assets,
-   documentation in this repository, and any compiled or packaged desktop distributions
-   (`.app`, `.dmg`, or other binaries)—is the exclusive personal property of the author
-   (GitHub: 19871017). All rights are reserved.
-
-2. Strictly Non-Commercial Use Only
-   Without prior explicit written permission from the author, no individual, team,
-   company, organization, or commercial entity may use the complete program, source code,
-   installers, or any derivative works for any direct or indirect commercial purpose,
-   including but not limited to:
-   - Selling, reselling, licensing, leasing, or distributing for payment;
-   - Deploying or operating as part of a commercial SaaS, hosted service, or commercial product;
-   - Commercial enterprise or corporate production use;
-   - Removing, obscuring, or altering the AgentFlagship branding or copyright notices for
-     repackaging or commercial promotion.
-
-3. Limited Personal Non-Commercial Permission
-   Individuals are granted a limited, non-exclusive, non-transferable permission solely
-   to inspect, study, and run the software for personal, non-commercial learning and
-   research, provided that this copyright notice and all original attributions remain
-   intact.
-
-4. Disclaimer
-   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
-   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-   PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-   ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

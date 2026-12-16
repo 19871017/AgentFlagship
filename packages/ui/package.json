@@ -1,5 +1,6 @@
 {
   "name": "@agent-office/ui",
+  "license": "MIT",
   "version": "1.6.2",
   "type": "module",
   "scripts": {

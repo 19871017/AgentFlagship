@@ -2,7 +2,7 @@
   "name": "@agent-office/desktop",
   "version": "1.6.2",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "description": "AgentFlagship 多 Agent 协同旗舰工作站",
   "author": "AgentFlagship",
   "main": "dist/main.cjs",
@@ -27,7 +27,7 @@
   "build": {
     "appId": "com.agentflagship.desktop",
     "productName": "AgentFlagship",
-    "copyright": "Copyright © 2026 19871017. All Rights Reserved. 完整版程序归作者个人所有，严禁用于商业用途（Non-Commercial Use Only）。",
+    "copyright": "Copyright © 2026 19871017",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -37,6 +37,14 @@
       "package.json"
     ],
     "extraResources": [
+      {
+        "from": "../../LICENSE",
+        "to": "AgentFlagship-LICENSE.txt"
+      },
+      {
+        "from": "../ui/src/vendor/MAGPIE-AGENT-OFFICE-LICENSE.txt",
+        "to": "MAGPIE-AGENT-OFFICE-LICENSE.txt"
+      },
       {
         "from": "bundle/kernel",
         "to": "kernel"

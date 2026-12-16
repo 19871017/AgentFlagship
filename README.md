@@ -4,11 +4,7 @@
 
 [v1.6.2 版本说明](./docs/releases/v1.6.2.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
-> [!IMPORTANT]
-> **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
->
-> **AgentFlagship 完整版程序（含本仓库全部源代码及已打包发布的桌面安装包 `.dmg` / `.app`）均归作者个人（`19871017`）独占所有，严禁任何形式的商业用途。**
-> 未经作者本人明确书面许可，禁止用于商业售卖、付费分发、商业 SaaS 托管、商业产品集成或企业商业生产等盈利活动，详情请参阅 [LICENSE](./LICENSE)。
+[MIT License](./LICENSE) · Copyright (c) 2026 19871017
 
 多 CLI 智能体旗舰研发工作站（Multi-Agent Local Engineering Cockpit）——将本机安装的 **12 款主流大厂 AI CLI 工具**（Claude Code、Codex CLI、OpenCode、Aider、Antigravity CLI、Grok CLI、Cursor CLI、Tencent CodeBuddy、Gemini CLI、Qwen Code、Kimi Code CLI、GitHub Copilot CLI）与一键 API 模型预设收编到统一桌面指挥台，在主控的完整架构拆解下并行协作、隔离验收并实时追踪模型用量与交付落地状态；**现已正式更名为 AgentFlagship 并发布原生 macOS Electron 桌面客户端完整版**。
 
@@ -191,7 +187,8 @@ pnpm package:mac      # 一键打包 macOS .app 与 .dmg 安装镜像
 
 ---
 
-## 版权与许可（License）
+## 代码许可与第三方商标
 
-- **Copyright (c) 2026 19871017. All Rights Reserved.**
-- 本项目为作者**个人专有版权软件**，**AgentFlagship 完整版程序（含全部源码及已打包发布的桌面程序）仅限个人学习与非商业体验使用，严禁任何个人、团队或机构将其用于任何商业用途**。完整条款请查阅 [LICENSE](./LICENSE)。
+本项目自有代码采用 [MIT 许可证](./LICENSE)，版权归 19871017。允许使用、修改、分发和销售代码副本；分发副本或实质性部分时，请保留版权和许可声明。
+
+各家 CLI 的名称、品牌图标和 Logo 等商标归各自权利人所有；本项目的 MIT 许可不授予第三方商标使用权，也不表示这些厂商为本项目背书。第三方代码、依赖及素材遵循各自的许可，例如 [Magpie](./packages/ui/src/vendor/MAGPIE-AGENT-OFFICE-LICENSE.txt) 和 [Kenney 3D 素材](./packages/ui/public/models/LICENSE-CC0.txt)。

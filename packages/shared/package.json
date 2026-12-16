@@ -1,5 +1,6 @@
 {
   "name": "@agent-office/shared",
+  "license": "MIT",
   "version": "1.6.2",
   "type": "module",
   "main": "./dist/index.js",
