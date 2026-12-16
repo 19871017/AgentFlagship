@@ -52,10 +52,18 @@ test('real worktrees respect worker limits and verify a dependency commit; no ap
   const f=fixture(t);
   const initial=git(f.root,'rev-parse','HEAD');
   let running=0, maximum=0; const used=new Set<string>();
+  // Git checkout time varies across runners. The first three workers must
+  // actually overlap; a slower machine must not shorten the observation window.
+  let release!: () => void;
+  const firstWave = new Promise<void>(resolve => { release = resolve; });
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; release(); }, 15_000);
+  t.after(() => clearTimeout(timeout));
   let dependencyVisible = false;
   Object.assign(f.orchestrator,{executeCliWorker: async (runtime: {assistantOutput:string}, a: AgentInfo, th:{title:string}, dir:string) => {
     assert.equal(used.has(a.id),false); used.add(a.id); running++; maximum=Math.max(running,maximum);
-    await new Promise(r=>setTimeout(r,100));
+    if (running === 3) { clearTimeout(timeout); release(); }
+    await firstWave;
     if(th.title==='verify') dependencyVisible=existsSync(path.join(dir,'api.txt'));
     else writeFileSync(path.join(dir,`${th.title}.txt`),`artifact for ${th.title}\n`);
     runtime.assistantOutput = `执行完成，已交付 ${th.title}，有可核对输出。`;
@@ -64,6 +72,7 @@ test('real worktrees respect worker limits and verify a dependency commit; no ap
   const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'协作计划',proposedTasks:[task('api'),task('docs'),task('ui'),task('stats'),task('verify',[],['api'])]});
   await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
   const report=await f.report();
+  assert.equal(timedOut, false, "the first wave did not reach three workers");
   assert.equal(maximum,3);
   assert.ok(dependencyVisible);
   assert.match(report.content,/未授权自动验证，未合入/);
