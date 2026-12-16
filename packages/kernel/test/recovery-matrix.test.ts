@@ -282,3 +282,17 @@ for (const variant of ['checks','candidate','attempt','branch','advanced','squas
     assert.deepEqual([f.calls,f.reviews],[[],[]]);
   });
 }
+
+test('续做后手工快进：未确认合入的记录须先显式核对，不因重启发卡',async t=>{
+  const f=await interrupt(t,'快进后未记账');
+  const run=f.snapshot();
+  f.repo.saveManagedRun(runId,{...run,phase:'REVIEWED',resumed:true,settled:true,publishIntent:''});
+  const {service}=await f.start();
+  const cards=()=>f.messages().filter(m=>m.planPayload?.previousPlanId===planId);
+  assert.equal(cards().length,0);
+  await service.checkDelivery(f.sessionId,runId,{candidate:run.candidateSha,revision:f.snapshot().revision});
+  assert.equal(cards().length,1);
+  assert.equal(f.snapshot().publishIntent,run.candidateSha);
+  assert.equal(f.snapshot().phase,'PUBLISHED');
+  assert.deepEqual([f.calls,f.reviews],[[],[]]);
+});

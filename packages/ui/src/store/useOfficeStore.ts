@@ -407,7 +407,7 @@ export interface OfficeStoreState extends RecoverySlice {
 
   // 会话与协同指令动作
   createSession: (payload?: CreateSessionRequest) => Promise<void>;
-  switchSession: (sessionId: string) => Promise<void>;
+  switchSession: (sessionId: string, deliveryFocus?: string) => Promise<void>;
   updateActiveSession: (payload: UpdateSessionRequest) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
@@ -1176,7 +1176,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     }
   },
 
-  switchSession: async (sessionId) => {
+  switchSession: async (sessionId, deliveryFocus) => {
     const request = ++sessionRequest;
     try {
       const detail = await apiClient.getSession(sessionId);
@@ -1185,7 +1185,8 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
       const patch = applySessionDetail(detail);
       set({
         manualThreadLock: false,
-        selectedRunId: 'latest',
+        selectedRunId: deliveryFocus ?? 'latest',
+        deliveryFocus: deliveryFocus ?? null,
         historyDrawerOpen: false,
         errorBanner: null,
         workspacePath: detail.session.workspacePath,

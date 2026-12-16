@@ -176,7 +176,7 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   );
   if (!flow) return content;
   return (
-    <details className="absolute top-14 right-3 z-10 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
+    <details className="absolute top-14 right-12 z-10 max-w-[calc(100%-4rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
       <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
       {content}
     </details>

@@ -24,6 +24,12 @@ export function returned(run: Snapshot) {
   });
 }
 
+/** 续做的候选默认不能自动合入。只有明确通过验收的阶段才可手动核对。 */
+export function mayCheckTarget(run: Snapshot) {
+  return !!run.candidateSha && (run.publishIntent === run.candidateSha ||
+    (run.phase === 'REVIEWED' && run.resumed === true && !run.publishIntent));
+}
+
 export function projectDelivery(run: Snapshot): DeliveryReceipt {
   const total = run.tasks?.length ?? 0;
   const completed = returned(run).length;
@@ -54,7 +60,7 @@ export function projectDelivery(run: Snapshot): DeliveryReceipt {
     target:run.originalBranch?.replace(/^refs\/heads\//, ''),
     authorized:safeChecks(run.policy?.approvedVerificationChecksByWorkspace?.[run.workspaceKey ?? '']),
     verified:candidate && run.review?.sha === candidate ? safeChecks(run.review.checks) : [],
-    canCheck:reason === 'AWAITING_MERGE' && run.publishIntent === candidate && !!run.planId && run.allowAutoPublish === true,
+    canCheck:reason === 'AWAITING_MERGE' && mayCheckTarget(run) && !!run.planId && run.allowAutoPublish === true,
     attention:!['ACTIVE','RETURNED','MERGED','NO_CODE','CANCELLED'].includes(reason),
   };
 }

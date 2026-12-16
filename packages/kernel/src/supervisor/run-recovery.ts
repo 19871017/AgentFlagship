@@ -1,4 +1,4 @@
-import { hasReview, returned } from './delivery.js';
+import { hasReview, mayCheckTarget, returned } from './delivery.js';
 import type { AgentInfo, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { isDeepStrictEqual } from 'node:util';
 import type { KernelRepository, ManagedRunSnapshot as Snapshot } from '../db/repository.js';
@@ -200,7 +200,7 @@ export async function verifyLanded(repo: KernelRepository, run: Snapshot) {
   assertPolicy(repo, run);
   if (!hasReview(run) || run.cancelled || !run.repository || !run.originalBranch || !run.originalSha ||
       !run.candidateSha || !tasks.length || returned(run).length !== tasks.length ||
-      run.publishIntent !== run.candidateSha || new Set(Object.values(run.taskThreads ?? {})).size !== tasks.length ||
+      !mayCheckTarget(run) || new Set(Object.values(run.taskThreads ?? {})).size !== tasks.length ||
       !run.attempts?.some(a => !a.invalidated && a.after === run.candidateSha)) {
     throw new Error('候选与审批、检查或验收证据不一致，请重新验收。');
   }

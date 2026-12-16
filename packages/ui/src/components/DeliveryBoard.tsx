@@ -120,10 +120,12 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
 }
 
 export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
+  const focus = useOfficeStore(s=>s.deliveryFocus);
+  const openHistory = useOfficeStore(s=>s.setHistoryDrawerOpen);
   if (!rows.length) return null;
   const waiting = rows.filter(d=>d.attention);
-  const openHistory = useOfficeStore.getState().setHistoryDrawerOpen;
-  const rest = rows.slice(1);
+  const first = rows.find(row=>row.runId===focus && row.attention) ?? rows[0];
+  const rest = rows.filter(row=>row!==first);
   return <section aria-label="交付回执" className="space-y-2">
     <div className="flex items-center gap-1.5 text-[12px] text-ao-secondary">
       <Inbox size={14}/>交付回执
@@ -131,7 +133,7 @@ export function DeliveryBoard({rows}:{rows:DeliveryReceipt[]}) {
         等我处理 {waiting.length} ↗
       </button>
     </div>
-    <DeliveryCard key={rows[0].runId} item={rows[0]}/>
+    <DeliveryCard key={first.runId} item={first}/>
     {rest.length>0 && <details className="space-y-2">
       <summary className="cursor-pointer text-[12px] text-ao-secondary">其他批次 · {rest.length}</summary>
       {rest.map(item=><DeliveryCard key={item.runId} item={item}/>)}
@@ -156,7 +158,7 @@ export function PendingList() {
   return <section className="p-3 space-y-2 text-[12px] text-ao-secondary">
     <h3 className="font-semibold text-ao-primary">等我处理 · {pending.length}</h3>
     {pending.map(d=><div key={d.runId} className="border border-ao-hairline rounded-lg p-2">
-      <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId)}>
+      <button className="text-left w-full hover:underline" onClick={()=>void switchSession(d.sessionId,d.runId)}>
         <span className="block truncate">{sessions.find(s=>s.id===d.sessionId)?.title || '查看会话'}</span>
         <span className="text-ao-primary">{copy[d.reason][0]} <ArrowUpRight className="inline" size={13}/></span>
       </button>

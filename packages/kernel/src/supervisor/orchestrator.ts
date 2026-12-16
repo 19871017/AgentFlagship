@@ -2539,7 +2539,8 @@ export class Orchestrator implements SupervisorToolHandlers {
     const run = repo.getManagedRun(runId);
     if (!run || run.sessionId !== sessionId || run.candidateSha !== input.candidate || run.cancelled || this.shuttingDown)
       throw new Error('候选已变化，请刷新');
-    if (run.phase === 'PUBLISHED' && run.settled && hasReview(run)) return {ok:true, duplicate:true};
+    if (run.phase === 'PUBLISHED' && run.settled && run.publishIntent === run.candidateSha && hasReview(run))
+      return {ok:true, duplicate:true};
     if (run.revision !== input.revision || !(run.phase === 'REVIEWED' ||
         (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING'))) throw new Error('状态已变化，请刷新');
     await verifyLanded(repo,run);
@@ -2562,7 +2563,9 @@ export class Orchestrator implements SupervisorToolHandlers {
       assertPolicy(repo, current);
       const message = current.feedbackId && current.phase !== 'REVIEWED' ? undefined : repo.addMessage({sessionId, senderId:'system', senderName:'恢复检查',
         type:'EXECUTION_FEEDBACK', content, attachments:[], linkedThreadId:current.threadIds[0]});
-      repo.saveManagedRun(runId, {...current, phase, settled:false, summary:content, feedbackId:message?.id ?? current.feedbackId});
+      repo.saveManagedRun(runId, {...current, phase, settled:false, summary:content,
+        ...(phase === 'PUBLISHED' ? {publishIntent:current.candidateSha} : {}),
+        feedbackId:message?.id ?? current.feedbackId});
       return {message};
     });
     if (!recorded) return false;
@@ -2602,7 +2605,7 @@ export class Orchestrator implements SupervisorToolHandlers {
           const head = await RunIntegration.checkTarget({workspace:run.workspace, repository:run.repository,
             originalSha:run.originalSha, originalBranch:run.originalBranch});
           if (head === run.originalSha) await this.settleRecoveredRun(run,'本轮结果已回传，无代码变更。');
-        } else if (run.phase === 'PUBLISHED' || run.phase === 'REVIEWED' ||
+        } else if (run.phase === 'PUBLISHED' || (run.phase === 'REVIEWED' && !!run.publishIntent) ||
             (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING')) {
           await verifyLanded(repo,run);
           await this.settleRecoveredRun(run, '原目标已包含验收结果，已核对提交并补记。');

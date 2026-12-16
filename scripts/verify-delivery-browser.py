@@ -62,6 +62,9 @@ def verify(browser, case):
                         page.get_by_label('关闭历史抽屉').wait_for(state='detached')
                         page.get_by_test_id('view-tab-2d').click()
                         expect(page.get_by_test_id('flow-run-summary')).to_contain_text('验收通过，待合入')
+                        page.locator('summary').filter(has_text='交付回执').first.click()
+                        expect(page.locator('[data-reason="AWAITING_MERGE"]:visible')).to_have_count(2)
+                        page.locator('summary').filter(has_text='交付回执').first.click()
                 assert not issues,issues
                 page.wait_for_timeout(650)  # 等待布局过渡和拓扑 fitView，断言不依赖定时
                 page.screenshot(path=str(out/f'{case}-{width}.png'))
