@@ -32,7 +32,7 @@ function fixture(t: TestContext, supervisorId = 'supervisor') {
     scanner:{setAgentRuntimeOverlay() {}}, broadcast() {}, getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
   Object.assign(orchestrator, {getAgents:()=>['worker1','worker2','worker3','worker4','supervisor'].map(agent), broadcastAgentsUpdated() {}, listPrerequisiteSkills:()=>[]});
   async function report(index = 0) {
-    for (let i=0; i<(supervisorId === 'claude' ? 12000 : 400); i++) {
+    for (let i=0; i<(supervisorId === 'claude' ? 12000 : 1500); i++) {
       const message=repo.listMessagesBySession(session.id).filter(m=>m.type==='EXECUTION_FEEDBACK')[index];
       if (message) return message;
       await new Promise(r=>setTimeout(r,20));
@@ -127,6 +127,10 @@ test('reopens only the task cited by the supervisor and reviews the changed SHA 
   assert.equal(new Set(reviewed).size,2);
   const snapshot=f.repo.getManagedRun(`run_${plan.planId}`)!;
   assert.equal(snapshot.attempts?.length,5);
+  const usage=projectDelivery(snapshot).usage!;
+  assert.equal(usage.rows.length,7);
+  assert.deepEqual(usage.rows.filter(c=>c.role==='review').map(c=>c.attempt),[1,2]);
+  assert.deepEqual(usage.rows.filter(c=>c.task==='api').map(c=>c.attempt),[1,2]);
   assert.equal(snapshot.attempts?.find(a=>a.taskId==='api')?.invalidated,true);
   assert.equal(snapshot.review?.sha,reviewed[1]);
   assert.equal(snapshot.publishIntent,reviewed[1]);
@@ -348,6 +352,8 @@ for (const [scenario, reason] of [
       assert.equal(existsSync(path.join(get().candidatePath!,'node_modules')),false);
       assert.deepEqual([writes,reviews],[1,1]);
       assert.equal((await orchestrator.confirmRecovery(sessionId,runId,request)).duplicate,true);
+      const entries=projectDelivery(get()).usage!.rows;
+      assert.deepEqual(entries.map(e=>e.role),['worker','review']);
       console.log('AF13',JSON.stringify({sha,phase:get().phase,writes,reviews,checks:get().preflight?.results}));
     }
     if (scenario !== 'draft') return;
@@ -389,4 +395,100 @@ test('AF12: a named member without a writer adapter waits for a decision',async 
   assert.equal(calls,0);
   assert.ok(preview.actions.includes('reassign'),JSON.stringify(preview));
   assert.deepEqual(preview.suggestion?.alternatives.map(a=>a.id),['codex']);
+});
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const orders=[[1,3,6],[3,6,1],[6,1,3]];
+for (const limit of orders[Number(process.env.AF_LOAD_ROTATION)] ?? orders[0]) test('AF15 scheduler · 12 independent outputs, limit '+limit,{timeout:45000},async t=>{
+  const f=fixture(t);
+  const {repo,root,session:{id},orchestrator}=f;
+  repo.saveModelRoutingPolicy({workerConcurrency:limit});
+  const members=Array.from({length:6},(_,i)=>'worker'+(i+1));
+  const tasks=Array.from({length:12},(_,i)=>task('item'+i));
+  const dirs=new Set<string>(), busy=new Set<string>();
+  const calls:string[]=[];
+  let peak=0, rss=process.memoryUsage.rss();
+  const sample=setInterval(()=>{rss=Math.max(rss,process.memoryUsage.rss());},25);
+  t.after(()=>clearInterval(sample));
+  // Real child process + Git; deterministic work replaces the model, not the scheduler.
+  Object.assign(orchestrator,{
+    getAgents:()=>[...members,'supervisor'].map(agent),
+    executeCliWorker:async (runtime:{assistantOutput:string},a:AgentInfo,th:{title:string},dir:string)=>{
+      assert.ok(!busy.has(a.id)); busy.add(a.id);
+      peak=Math.max(peak,busy.size);
+      assert.ok(busy.size<=limit);
+      dirs.add(dir); calls.push(th.title);
+      try{
+        await promisify(execFile)(process.execPath,['-e',
+          "setTimeout(()=>require('node:fs').writeFileSync(process.argv[1]+'.txt',process.argv[1]),300)",th.title],{cwd:dir,timeout:5000});
+        runtime.assistantOutput='已写入指定文件并完成独立工作树检查。';
+        return 0;
+      } finally {busy.delete(a.id);}
+    }
+  });
+  const plan=await orchestrator.proposeExecutionPlan({sessionId:id,planMarkdown:'并发调度试验',proposedTasks:tasks});
+  const base=git(root,'rev-parse','HEAD');
+  const cpu=process.cpuUsage(),start=performance.now();
+  await orchestrator.approvePlan(id,{planId:plan.planId});
+  await f.report();
+  const elapsedMs=Math.round(performance.now()-start);
+  const consumed=process.cpuUsage(cpu);
+  const run=repo.getManagedRun('run_'+plan.planId)!;
+  assert.equal(projectDelivery(run).completed,12,run.summary);
+  assert.equal(run.calls?.length,12);
+  assert.equal(dirs.size,12);
+  assert.equal(new Set(calls).size,12);
+  assert.ok(peak>=Math.min(2,limit) && peak<=limit);
+  assert.equal(git(root,'rev-parse','HEAD'),base);
+  for(const job of tasks) assert.equal(git(root,'show',run.candidateSha+':'+job.id+'.txt'),job.id);
+  console.log('AF15_SCHEDULER',JSON.stringify({limit,peak,elapsedMs,outputs:12,isolated:dirs.size,base,candidate:run.candidateSha,
+    hostCpuMs:Math.round((consumed.user+consumed.system)/1000),hostPeakRssMiB:Math.round(rss/1048576)}));
+});
+
+test('AF15 scheduler · overlapping writes are serialized and downstream sees first version',async t=>{
+  const f=fixture(t);
+  const calls:string[]=[];
+  let active=0;
+  Object.assign(f.orchestrator,{executeCliWorker:async (runtime:{assistantOutput:string},_:AgentInfo,th:{title:string},dir:string)=>{
+    calls.push(th.title);
+    assert.equal(++active,1);
+    const file=path.join(dir,'api.txt');
+    if (th.title==='second') assert.equal(readFileSync(file,'utf8'),'first');
+    writeFileSync(file,th.title);
+    runtime.assistantOutput='已按本次范围更新文件并验证上一个输入版本。';
+    active--;
+    return 0;
+  }});
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'同一文件',
+    proposedTasks:[task('first',['api.txt']),task('second',['api.txt'])]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
+  await f.report();
+  const snapshot=f.repo.getManagedRun('run_'+plan.planId)!;
+  assert.deepEqual(calls,['first','second']);
+  assert.equal(projectDelivery(snapshot).completed,2);
+  assert.equal(git(f.root,'show',snapshot.candidateSha+':api.txt'),'second');
+});
+
+test('AF15 scheduler · worker exception blocks dependants but independent output survives',async t=>{
+  const f=fixture(t);
+  const calls:string[]=[];
+  Object.assign(f.orchestrator,{executeCliWorker:async (runtime:{assistantOutput:string},_:AgentInfo,th:{title:string},dir:string)=>{
+    calls.push(th.title);
+    if(th.title==='api') throw new Error('controlled exit');
+    writeFileSync(path.join(dir,th.title+'.txt'),'kept');
+    runtime.assistantOutput='独立工作已写入，已完成检查。';
+    return 0;
+  }});
+  const plan=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'部分失败',
+    proposedTasks:[task('api'),task('client',['client.txt'],['api']),task('docs')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:plan.planId});
+  await f.report();
+  const run=f.repo.getManagedRun('run_'+plan.planId)!;
+  assert.equal(run.phase,'BLOCKED');
+  assert.deepEqual(calls.sort(),['api','docs']);
+  assert.equal(run.calls?.find(c=>c.task==='api')?.status,'failed');
+  assert.equal(git(f.root,'show',run.candidateSha+':docs.txt'),'kept');
+  assert.equal(git(f.root,'rev-parse','HEAD'),run.originalSha);
 });

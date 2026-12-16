@@ -1,3 +1,4 @@
+import { UsageCard } from './RunEconomics';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Download, GitBranch, Inbox } from 'lucide-react';
 import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
@@ -41,7 +42,9 @@ function exportReceipt(d: DeliveryReceipt) {
   const {sessionId,runId,revision,reason,execution,review,integration,completed,total,baseline,candidate,
     branch,target,authorized,verified} = d;
   const data = {version:1,sessionId,runId,revision,reason,summary:copy[reason],execution,review,integration,
-    completed,total,baseline,candidate,branch,target,authorized,verified};
+    completed,total,baseline,candidate,branch,target,authorized,verified,
+    ...(d.usage ? {usage:{...d.usage,rows:d.usage.rows.map(({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs})=>
+      ({role,attempt,channel,source,status,input,output,rate,amount,elapsedMs}))}} : {})};
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   link.download = 'AgentFlagship-' + runId + '.json';
@@ -132,6 +135,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
         ))}
       </div>
       <p>{hint}</p>
+      {d.usage && <UsageCard usage={d.usage}/>}
       <Evidence item={d}/>
       <details>
         <summary className="cursor-pointer w-fit text-ao-primary">提交与检查 · {d.verified.join('、') || '暂无通过记录'}</summary>

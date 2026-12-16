@@ -288,6 +288,7 @@ test('规划仅修复一次，保留跨阶段依赖、全部任务和诊断', as
   assert.equal(attempts, 2);
   assert.equal(plan?.planningInfo?.source, 'cli');
   assert.equal(plan?.planningInfo?.repaired, true);
+  assert.deepEqual(plan?.planningInfo?.attempts.map(a=>a.usage?.status),['failed','completed']);
   assert.ok(plan);
   assert.equal(plan.proposedTasks.length, 12);
   assert.equal(plan.planningInfo?.stageCount, 3);
@@ -296,6 +297,7 @@ test('规划仅修复一次，保留跨阶段依赖、全部任务和诊断', as
   assert.equal(new Set([...plan.proposedTasks, ...plan.remainingStages!.flat()].map(t => t.id)).size, 25);
   await orchestrator.approvePlan(session.id, { planId: plan.planId });
   const runId = `run_${plan.planId}`;
+  assert.equal(repo.getManagedRun(runId)?.calls?.length,2);
   await orchestrator['offerNextPlanStage'](session.id, runId, 'a'.repeat(40));
   await orchestrator['offerNextPlanStage'](session.id, runId, 'a'.repeat(40));
   assert.equal(planMessages().length, 2);

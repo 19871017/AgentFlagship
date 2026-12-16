@@ -811,6 +811,8 @@ export class KernelRepository {
           planId: plan.planId, revisionCount: plan.revisionCount, originMessageId: plan.originMessageId,
           goal: plan.originalGoal ?? plan.planMarkdown, attachmentIds: plan.attachmentIds ?? [],
           disablePrerequisites: plan.disablePrerequisites, tasks: plan.proposedTasks,
+          // Capture planner attempts atomically with approval, not on a later dispatch or continuation.
+          calls:plan.planningInfo?.stage===1 ? (plan.planningInfo.attempts ?? []).flatMap(a=>a.usage?[a.usage]:[]) : [],
           lockedAgentIds: input.lockedAgentIds, policy: this.getModelRoutingPolicy(),
         });
       }

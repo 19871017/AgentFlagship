@@ -1,4 +1,5 @@
-import type { PlanPayload, PlanningTimeouts, ThinkingLevel } from '@agent-office/shared';
+import { estimateTokenCount } from '../scanner/model-quota-tracker.js';
+import type { CallEntry, PlanPayload, PlanningTimeouts, ThinkingLevel } from '@agent-office/shared';
 import type { PlanDraftResult } from './planning-json.js';
 
 type Info = NonNullable<PlanPayload['planningInfo']>;
@@ -29,7 +30,7 @@ export class PlanningBudget {
   }
 
   async request(source: 'api' | 'cli', prompt: string, model: () => string,
-    generate: (text: string, signal: AbortSignal, timeoutMs: number) => Promise<string | null>,
+    generate: (text: string, signal: AbortSignal, timeoutMs: number, entry:CallEntry) => Promise<string | null>,
     parse: (text: string) => PlanDraftResult, failure: () => string): Promise<PlanDraftResult | null> {
     let text = prompt;
     const label = source.toUpperCase();
@@ -43,9 +44,15 @@ export class PlanningBudget {
       const signal = AbortSignal.any([this.signal, timer.signal]);
       const timeout = setTimeout(() => timer.abort(), timeoutMs);
       const attempt: Info['attempts'][number] = { source, model: model(), repair, elapsedMs: 0, result: 'failed' };
+      const meter:CallEntry = {
+        id:'plan:'+this.attempts.length, role:'planning',attempt:this.attempts.length+1,
+        model:attempt.model,channel:source,status:'pending',source:'estimated',input:estimateTokenCount(text),
+      };
+      attempt.usage=meter;
       this.attempts.push(attempt);
       try {
-        const raw = await untilAbort(generate(text, signal, timeoutMs), signal);
+        const raw = await untilAbort(generate(text, signal, timeoutMs, meter), signal);
+        if (raw) meter.output ??= estimateTokenCount(raw);
         signal.throwIfAborted();
         if (!raw) throw new Error('空响应');
         try {
@@ -69,6 +76,9 @@ export class PlanningBudget {
         clearTimeout(timeout);
         attempt.elapsedMs = Date.now() - start;
         attempt.model = model();
+        meter.elapsedMs=attempt.elapsedMs;
+        meter.model=attempt.model;
+        meter.status=signal.aborted?'interrupted':attempt.result==='ok'?'completed':'failed';
         if (signal.aborted) attempt.result = 'timeout';
       }
     }

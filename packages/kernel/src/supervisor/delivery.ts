@@ -1,3 +1,4 @@
+import { tally } from '@agent-office/shared';
 import type { DeliveryReason, DeliveryReceipt } from '@agent-office/shared';
 import type { ManagedRunSnapshot as Snapshot } from '../db/repository.js';
 
@@ -59,6 +60,7 @@ export function projectDelivery(run: Snapshot): DeliveryReceipt {
     preflight: candidate && run.preflight?.sha === candidate ? run.preflight : undefined,
     coverage: candidate && run.coverage?.sha === candidate ? run.coverage : undefined,
     impact: run.impact,
+    usage: run.calls?.length ? tally(run.calls) : undefined,
     baseline:full(run.originalSha), candidate,
     branch:run.candidateBranch?.match(/^agentoffice\/run-[a-zA-Z0-9_-]+$/)?.[0],
     target:run.originalBranch?.replace(/^refs\/heads\//, ''),

@@ -1,6 +1,6 @@
 {
   "name": "agent-office",
-  "version": "1.4.0",
+  "version": "1.5.0-beta.1",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -12,7 +12,7 @@
     "build": "pnpm -r build",
     "build:desktop": "pnpm --filter @agent-office/desktop package:dir",
     "package:mac": "pnpm --filter @agent-office/desktop package:mac",
-    "test": "node --test examples/last-seat/seat.test.mjs && pnpm --filter @agent-office/kernel test && node --test scripts/verify-run-review.mjs scripts/verify-flow-events.mjs scripts/verify-recovery-ui.mjs scripts/verify-desktop-recovery.test.mjs && pnpm verify:app-shell && pnpm --filter @agent-office/desktop test",
+    "test": "node --test examples/last-seat/seat.test.mjs scripts/bench/protocol.test.mjs && pnpm --filter @agent-office/kernel test && node --test scripts/verify-run-review.mjs scripts/verify-flow-events.mjs scripts/verify-recovery-ui.mjs scripts/verify-desktop-recovery.test.mjs && pnpm verify:app-shell && pnpm --filter @agent-office/desktop test",
     "typecheck": "pnpm -r typecheck",
     "verify:app-shell": "node --experimental-strip-types scripts/verify-app-shell.mjs",
     "verify:mac": "pnpm --filter @agent-office/desktop verify:mac"

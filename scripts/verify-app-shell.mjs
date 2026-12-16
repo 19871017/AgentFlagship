@@ -115,4 +115,8 @@ assert.match(settingsSource, /key: 'update'/);
 assert.match(settingsSource, /<UpdateTab \/>/);
 assert.match(read('packages/desktop/scripts/prepare-bundle.mjs'), /build-info\.json/);
 
-console.log('app-shell verification: 18 assertions passed');
+assert.ok(compareAppVersions('1.5.0','1.5.0-beta.1')>0);
+assert.ok(compareAppVersions('1.5.0-beta.1','1.5.0')<0);
+assert.ok(compareAppVersions('1.5.0-beta.2','1.5.0-beta.10')<0);
+assert.equal(compareAppVersions('1.5.0+1','1.5.0+2'),0);
+console.log('app-shell verification: 22 assertions passed');

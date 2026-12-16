@@ -3,6 +3,7 @@ export type DeliveryReason = 'ACTIVE' | 'RETURNED' | 'WORK_INCOMPLETE' | 'CHECK_
   | 'REVIEW_UNAVAILABLE' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE'
   | 'REWORK' | 'AWAITING_MERGE' | 'MERGED' | 'NO_CODE' | 'INTERRUPTED' | 'CANCELLED';
 export interface DeliveryReceipt {
+  usage?: import('./accounting.js').CallSummary;
   preflight?: VerificationPlan;
   coverage?: DiffCoverage;
   impact?: ReviewImpact[];

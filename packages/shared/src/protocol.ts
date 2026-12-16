@@ -106,7 +106,7 @@ export interface PlanPayload {
     repaired: boolean;
     stage: number;
     stageCount: number;
-    attempts: { source: 'api' | 'cli'; model: string; elapsedMs: number; repair: boolean; result: 'ok' | 'invalid' | 'failed' | 'timeout' }[];
+    attempts: { usage?: import('./accounting.js').CallEntry; source: 'api' | 'cli'; model: string; elapsedMs: number; repair: boolean; result: 'ok' | 'invalid' | 'failed' | 'timeout' }[];
   };
   /** 后续各阶段保留原图依赖，仅在上阶段成功后提出确认。 */
   remainingStages?: ProposedTask[][];
