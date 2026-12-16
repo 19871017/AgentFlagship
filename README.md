@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.0-beta.2 候选版
+# AgentFlagship · v1.5.0-beta.3 候选版
 
-[v1.5.0 Beta 2 版本说明](./docs/releases/v1.5.0-beta.2.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.5.0 Beta 3 版本说明](./docs/releases/v1.5.0-beta.3.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -23,6 +23,10 @@
   ```
 
 ---
+
+## v1.5.0-beta.3 · 成员都交卷了，为什么项目还没合入？
+
+打开 **设置 → 运行洞察 → 项目实绩**，自动汇总当前工作区的历史交付。按成员和任务角色看回传及重试，按相同角色组合对照单人和多人的验收、合入与中位执行时长。历史观察与受控试验分开，不自动改派。[查看统计口径和操作说明](./docs/releases/v1.5.0-beta.3.md)
 
 ## v1.5.0-beta.2 · 同一道题，三种派工方式怎么选？
 

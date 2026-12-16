@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { projectInsights } from './supervisor/project-insights.js';
 import { projectDelivery } from './supervisor/delivery.js';
 import path from 'node:path';
 import type http from 'node:http';
@@ -624,6 +625,13 @@ export async function startKernelServer(options?: {
     const deliveries = repo.listManagedRuns(sessionId)
       .filter(r => (r.workspaceKey ?? r.workspace) === session?.workspacePath).map(projectDelivery);
     return c.json({recoveries, deliveries});
+  });
+
+  app.get('/api/sessions/:id/project-insights', c => {
+    c.header('Cache-Control','no-store');
+    const session = repo.getSessionById(c.req.param('id'));
+    if (!session) return errorJson(c, 404, '会话不存在');
+    return c.json(projectInsights(session.workspacePath, repo.listSessions(), repo.listManagedRuns()));
   });
 
   app.get('/api/deliveries/pending', c => {

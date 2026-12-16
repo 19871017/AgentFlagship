@@ -6,7 +6,7 @@ from playwright.sync_api import sync_playwright, expect
 root=Path(__file__).resolve().parents[1]
 out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp())
 out.mkdir(exist_ok=True,parents=True)
-cases=['ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
+cases=['INSIGHTS','ADVICE','EMPTY','MERGED','CHECK_PERMISSION','MISSING_DEPENDENCY','INCOMPLETE_DIFF','AWAITING_MERGE']
 
 def verify_bench(page,width):
     page.locator('[data-testid=rail-settings-button]:visible').first.click()
@@ -84,6 +84,45 @@ def verify_bench(page,width):
     print('PASS local benchmark: templates, legacy, caps, CLI parity, abort, private data, bad files',width,flush=True)
     page.keyboard.press('Escape')
 
+def verify_insights(page, url, width, empty):
+    page.locator('[data-testid=rail-settings-button]:visible').first.click()
+    page.get_by_test_id('settings-tab-insights').click()
+    panel=page.get_by_test_id('project-insights')
+    export=panel.get_by_role('button',name='导出实绩摘要')
+    if empty:
+        expect(panel).to_contain_text('还没有可统计的交付')
+        expect(export).to_be_disabled()
+    else:
+        expect(panel).to_contain_text('样本不足')
+        rows=panel.get_by_test_id('member-profiles').locator('tbody tr')
+        expect(rows).to_have_count(3)
+        page.screenshot(path=str(out/f'insights-{width}.png'))
+        panel.get_by_label('筛选任务角色').select_option('docs')
+        expect(rows).to_have_count(2)
+        with page.expect_download() as dl:
+            export.click()
+        text=dl.value.path().read_text()
+        assert all(x not in text for x in ['private','DO_NOT_EXPORT','agentId','workspace','taskId','sessionId'])
+        report=json.loads(text)
+        sid=page.request.get(url+'api/bootstrap').json()['activeSession']['session']['id']
+        response=page.request.get(url+f'api/sessions/{sid}/project-insights')
+        assert response.headers['cache-control']=='no-store' and report==response.json()
+        assert report['single']['runs']==report['team']['runs']==3
+        assert report['single']['retried']==1 and report['team']['merged']==2
+        assert len(report['matched'])==1 and report['team']['medianMs']==40000
+        assert page.request.get(url+'api/sessions/no-session/project-insights').status==404
+        page.route('**/project-insights',lambda route:route.fulfill(status=503,body='{}'))
+        panel.get_by_role('button',name='刷新').click()
+        expect(panel.get_by_role('alert')).to_be_visible()
+        expect(export).to_be_disabled()
+        page.unroute('**/project-insights')
+        panel.get_by_role('button',name='刷新').click()
+        expect(rows).to_have_count(3)
+    assert panel.evaluate('(el)=>el.scrollWidth<=el.clientWidth+1')
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    print('PASS project insights',width,'empty' if empty else 'match, filter, download, failure and retry',flush=True)
+
 def verify(browser, case):
     with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp:
         with socket.socket() as sock:
@@ -103,6 +142,12 @@ def verify(browser, case):
                 page.route('**/*',lambda r: r.continue_() if r.request.url.startswith(url) else r.abort())
                 page.goto(url,wait_until='domcontentloaded')
                 page.get_by_text('内核已连接',exact=True).first.wait_for()
+                if case in ('INSIGHTS','EMPTY'):
+                    verify_insights(page,url,width,case=='EMPTY')
+                    assert not issues,issues
+                    if case=='INSIGHTS':
+                        page.close()
+                        continue
                 if case=='EMPTY':
                     verify_bench(page,width)
                 if case=='ADVICE':
@@ -217,6 +262,6 @@ def verify(browser, case):
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     try:
-        for case in (['EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
+        for case in (['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
     finally:
         browser.close()
