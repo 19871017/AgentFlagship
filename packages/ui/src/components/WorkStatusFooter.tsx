@@ -122,14 +122,16 @@ export const WorkStatusFooter: React.FC = () => {
     });
   }, [agents, customAgents, providers, ptyBuffers, threads]);
 
-  const busyItems = useMemo(() => items.filter((i) => i.isBusy), [items]);
+  const ready = useMemo(() => items.filter(i => i.agent.installed && i.agent.status !== 'OFFLINE'), [items]);
+  const busyItems = ready.filter(i => i.isBusy);
   const busyCount = busyItems.length;
-  const readyCount = items.filter((i) => i.agent.installed).length;
+  const readyCount = ready.length;
+  const openSettings = useOfficeStore(s => s.openSettings);
   const totalUsedTokens = useMemo(
     () => items.reduce((sum, item) => sum + (item.quota.usedTokens ?? 0), 0),
     [items],
   );
-  const primaryIdleItem = items[0] ?? null;
+  const primaryIdleItem = ready[0] ?? null;
 
   const handleItemClick = (item: AgentQuotaItem) => {
     setPopoverOpen(false);
@@ -147,7 +149,7 @@ export const WorkStatusFooter: React.FC = () => {
 
   const syncMeta =
     wsStatus === 'connected'
-      ? { color: '#10B981', text: 'MCP 已连接', pulse: true }
+      ? { color: '#10B981', text: '内核已连接', pulse: true }
       : wsStatus === 'connecting'
         ? { color: '#F59E0B', text: '重连中', pulse: true }
         : { color: '#EF4444', text: '离线 · 点击重连', pulse: false };
@@ -258,9 +260,9 @@ export const WorkStatusFooter: React.FC = () => {
               </span>
             </button>
           ) : (
-            <span className="text-[12px] text-ao-muted font-mono-tabular truncate">
-              暂无已注册的 Agent 成员
-            </span>
+            <button type="button" onClick={() => openSettings('providers')} className="text-[12px] hover:underline text-ao-secondary truncate">
+              暂无可用成员 · 配置模型
+            </button>
           )}
         </div>
       </div>
@@ -302,7 +304,7 @@ export const WorkStatusFooter: React.FC = () => {
             {busyCount > 0 ? (
               <span className="text-ao-accent">运行 {busyCount}/{readyCount}</span>
             ) : (
-              <span>{readyCount} 就绪</span>
+              <span>{readyCount ? readyCount + ' 就绪' : '0 人可用'}</span>
             )}
           </span>
 
@@ -349,7 +351,7 @@ export const WorkStatusFooter: React.FC = () => {
                 Agent 运行与用量
               </span>
               <span className="px-1.5 py-0.5 rounded bg-ao-elevated border border-ao-hairline text-[10.5px] font-mono-tabular text-ao-secondary">
-                运行 {busyCount}/{readyCount}
+                {readyCount ? `运行 ${busyCount}/${readyCount}` : '暂无可用成员'}
               </span>
               {totalUsedTokens > 0 && (
                 <span className="text-[11px] font-mono-tabular text-ao-muted truncate">

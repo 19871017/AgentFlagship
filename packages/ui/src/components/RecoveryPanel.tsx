@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DeliveryBoard } from './DeliveryBoard';
 import { History, RefreshCw } from 'lucide-react';
 import type { RecoveryAction, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { useOfficeStore } from '../store/useOfficeStore';
@@ -160,7 +161,8 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
   const error = useOfficeStore(s => s.recoveryError);
   const refresh = useOfficeStore(s => s.refreshRecoveries);
   const items = snapshots.filter(item => !runId || runId === 'all' || item.runId === runId);
-  if (!items.length && !error) return null;
+  const deliveries = useOfficeStore(s => s.deliveries).filter(d => !runId || runId === 'all' || d.runId === runId);
+  if (!deliveries.length && !items.length && !error) return null;
   const content = (
     <div className="space-y-2">
       {error && (
@@ -168,13 +170,14 @@ export function RecoveryPanel({ flow = false, runId }: { flow?: boolean; runId?:
           恢复核对提示 · {error} <button className={button} type="button" onClick={() => void refresh()}>重新核对</button>
         </div>
       )}
+      <DeliveryBoard rows={deliveries} />
       {items.map(item => <RecoveryCard key={`${item.sessionId}:${item.runId}:${item.revision}`} preview={item} />)}
     </div>
   );
   if (!flow) return content;
   return (
-    <details className="absolute top-14 left-3 z-10 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
-      <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">恢复核对 {items.length || '异常'}</summary>
+    <details className="absolute top-14 right-3 z-10 max-w-[calc(100%-1.5rem)] max-h-[calc(100%-6rem)] overflow-auto rounded-lg shadow-ao-card open:w-[460px] bg-ao-surface border border-ao-hairline">
+      <summary className="cursor-pointer px-2 py-1 text-[12px] text-ao-primary">交付回执 · {deliveries.length || items.length || '异常'}</summary>
       {content}
     </details>
   );

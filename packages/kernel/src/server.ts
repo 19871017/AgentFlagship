@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { projectDelivery } from './supervisor/delivery.js';
 import path from 'node:path';
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -617,7 +618,27 @@ export async function startKernelServer(options?: {
     const sessionId = c.req.param('id');
     if (!repo.getSessionById(sessionId)) return errorJson(c, 404, '会话不存在');
     c.header('Cache-Control', 'no-store');
-    return c.json(await orchestrator.recoveryPreviews(sessionId));
+    const recoveries = await orchestrator.recoveryPreviews(sessionId);
+    if (c.req.header('X-Delivery-View') !== '1') return c.json(recoveries);
+    const session = repo.getSessionById(sessionId);
+    const deliveries = repo.listManagedRuns(sessionId)
+      .filter(r => (r.workspaceKey ?? r.workspace) === session?.workspacePath).map(projectDelivery);
+    return c.json({recoveries, deliveries});
+  });
+
+  app.get('/api/deliveries/pending', c => {
+    c.header('Cache-Control', 'no-store');
+    const sessions = new Map(repo.listSessions().map(s => [s.id,s.workspacePath]));
+    return c.json(repo.listManagedRuns().filter(r => sessions.get(r.sessionId) === (r.workspaceKey ?? r.workspace))
+      .map(projectDelivery).filter(d => d.attention));
+  });
+
+  app.post('/api/sessions/:id/deliveries/:runId/check', async c => {
+    try {
+      return c.json(await orchestrator.checkDelivery(c.req.param('id'), c.req.param('runId'), await c.req.json()));
+    } catch (e) {
+      return errorJson(c, 409, e instanceof Error ? e.message : '核对失败', 'DELIVERY_CONFLICT');
+    }
   });
 
   app.post('/api/sessions/:id/recoveries/:runId', async c => {

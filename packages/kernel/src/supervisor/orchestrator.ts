@@ -1,7 +1,8 @@
 import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
 import type { ManagedRunSnapshot } from '../db/repository.js';
-import { assertApproved, assertPolicy, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
+import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
 import { affectedTasks, explainAdjustment } from './run-adjustment.js';
+import { hasReview } from './delivery.js';
 import type { RunAttempt, RunEvidence } from './run-evidence.js';
 import { tmpdir } from 'node:os';
 import { claudePlanningModel, readClaudePlanningResult } from './claude-planning.js';
@@ -2418,7 +2419,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     return this.getAgents(supervisor).map(agent => {
       const key = `${agent.kind}:${agent.id}:${agent.quota?.modelId ?? agent.modelId}`;
       if (exhausted.has(key)) return { ...agent, installed: false };
-      if (this.executionSlots.isBusy(agent.id, agent.providerId)) return { ...agent, status: 'WORKING' as const };
+      if (this.executionSlots.isBusy(agent.id, agent.providerId)) return { ...agent, status: 'RUNNING' as const };
       return agent;
     });
   }
@@ -2477,6 +2478,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         await live.integration.assertReady();
       }
     }
+    if (action === 'publish' && !hasReview(run)) throw new Error('验收依据不完整，请重新核对');
     if (action === 'resume' || action === 'publish') await integration?.assertReady();
     const claimed = repo.atomicRun(() => {
       if (repo.claimRecovery(sessionId, runId, request) === 'duplicate') return false;
@@ -2517,7 +2519,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     if (action === 'publish') {
       const result = await integration!.publish(expectedSha);
       if (!result.merged) {
-        repo.saveManagedRun(runId, {...run, phase:'REVIEWED', publishIntent:'', settled:true});
+        repo.saveManagedRun(runId, {...run, phase:'REVIEWED', publishIntent:expectedSha, settled:true});
         throw new Error(result.note ?? '未合入，请重新核对目标工作区');
       }
       repo.saveManagedRun(runId, {...repo.getManagedRun(runId)!, phase:'PUBLISHED'});
@@ -2529,32 +2531,63 @@ export class Orchestrator implements SupervisorToolHandlers {
     return {ok:true, duplicate:false};
   }
 
-  private async settleRecoveredRun(run: ManagedRunSnapshot, content: string): Promise<void> {
+  /** 独立于 publish 的只读 Git 操作。客户端不能指定路径或替换审批依据。 */
+  async checkDelivery(sessionId: string, runId: string, input: unknown) {
+    const {repo} = this.deps;
+    if (!input || typeof input !== 'object' || !('revision' in input) || !('candidate' in input) ||
+        Object.keys(input).length !== 2) throw new Error('核对参数不完整');
+    const run = repo.getManagedRun(runId);
+    if (!run || run.sessionId !== sessionId || run.candidateSha !== input.candidate || run.cancelled || this.shuttingDown)
+      throw new Error('候选已变化，请刷新');
+    if (run.phase === 'PUBLISHED' && run.settled && hasReview(run)) return {ok:true, duplicate:true};
+    if (run.revision !== input.revision || !(run.phase === 'REVIEWED' ||
+        (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING'))) throw new Error('状态已变化，请刷新');
+    await verifyLanded(repo,run);
+    const settled = await this.settleRecoveredRun(run, '已核对：目标分支与验收提交完全一致，未执行合入或发布。');
+    const latest = repo.getManagedRun(runId);
+    if (latest?.phase !== 'PUBLISHED' || latest.candidateSha !== run.candidateSha) throw new Error('核对期间状态变化，请刷新');
+    return {ok:true, duplicate:!settled};
+  }
+
+  private async settleRecoveredRun(run: ManagedRunSnapshot, content: string): Promise<boolean> {
     const repo = this.deps.repo;
     const runId = run.runId!;
     const sessionId = run.sessionId;
     const phase = run.phase === 'NO_CHANGES' ? 'NO_CHANGES' : 'PUBLISHED';
     const recorded = repo.atomicRun(() => {
       const current = repo.getManagedRun(runId);
-      if (!current || current.cancelled || current.settled || current.revision !== run.revision) return false;
-      const message = current.feedbackId ? undefined : repo.addMessage({sessionId, senderId:'system', senderName:'恢复检查',
+      if (!current || this.shuttingDown || current.cancelled || (current.settled && current.phase !== 'REVIEWED') ||
+          current.revision !== run.revision) return false;
+      assertApproved(repo, current);
+      assertPolicy(repo, current);
+      const message = current.feedbackId && current.phase !== 'REVIEWED' ? undefined : repo.addMessage({sessionId, senderId:'system', senderName:'恢复检查',
         type:'EXECUTION_FEEDBACK', content, attachments:[], linkedThreadId:current.threadIds[0]});
-      repo.saveManagedRun(runId, {...current, phase, summary:content, feedbackId:message?.id ?? current.feedbackId});
+      repo.saveManagedRun(runId, {...current, phase, settled:false, summary:content, feedbackId:message?.id ?? current.feedbackId});
       return {message};
     });
-    if (!recorded) return;
+    if (!recorded) return false;
     if (recorded.message) this.emit({type:'MESSAGE_ADDED', message:recorded.message});
     this.recomputeSessionCompletion(sessionId, this.runBatches.get(runId), true);
+    // 重启后没有内存批次，只更新最新任务，不覆盖其他等待中的方案。
+    if (!this.runBatches.has(runId) && repo.getSessionById(sessionId)?.planStatus === 'IDLE' &&
+        repo.listMessagesBySession(sessionId).filter(m => m.planPayload).at(-1)?.planPayload?.runId === runId) {
+      repo.updateSession(sessionId,{planStatus:'COMPLETED', progress:100});
+    }
     await this.offerNextPlanStage(sessionId, runId, run.candidateSha);
     const current = repo.getManagedRun(runId);
-    if (current?.phase === phase && !current.cancelled) repo.saveManagedRun(runId, {...current, settled:true});
+    if (current?.phase === phase && !current.cancelled) {
+      repo.saveManagedRun(runId, {...current, settled:true});
+      const updated = repo.getSessionById(sessionId);
+      if (updated) this.emit({type:'SESSION_UPDATED', session:updated});
+    }
+    return true;
   }
 
   /** 只核对已落地结果和补齐反馈，不启动执行器或再次合入。 */
   async reconcileRuns(): Promise<void> {
     const repo = this.deps.repo;
     for (const run of repo.listManagedRuns()) {
-      if (run.cancelled || run.settled || !run.planId || !run.runId || run.schemaVersion !== 1) continue;
+      if (run.cancelled || (run.settled && run.phase !== 'REVIEWED') || !run.planId || !run.runId || run.schemaVersion !== 1) continue;
       try {
         if (run.phase === 'NO_CHANGES') {
           const {tasks} = assertApproved(repo,run);
@@ -2569,9 +2602,10 @@ export class Orchestrator implements SupervisorToolHandlers {
           const head = await RunIntegration.checkTarget({workspace:run.workspace, repository:run.repository,
             originalSha:run.originalSha, originalBranch:run.originalBranch});
           if (head === run.originalSha) await this.settleRecoveredRun(run,'本轮结果已回传，无代码变更。');
-        } else if (run.phase === 'PUBLISHED' || (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING')) {
-          const checked = await new RunRecovery(repo).inspect(run, []);
-          if (checked.published) await this.settleRecoveredRun(run, '原目标已包含验收结果，已核对提交并补记。');
+        } else if (run.phase === 'PUBLISHED' || run.phase === 'REVIEWED' ||
+            (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING')) {
+          await verifyLanded(repo,run);
+          await this.settleRecoveredRun(run, '原目标已包含验收结果，已核对提交并补记。');
         }
       } catch (error) {
         appendKernelLog('WARN','REVIEW','重启核对未完成，保留原现场',error);
@@ -2855,6 +2889,7 @@ export class Orchestrator implements SupervisorToolHandlers {
     const candidate = run.integration;
     const sha = candidate?.sourceRef;
     let phase = 'BLOCKED';
+    run.evidence.blockReason = 'INSUFFICIENT_EVIDENCE';
     let result: string;
     let reviewedBySupervisor = false;
     let reviewStarted = false;
@@ -2872,6 +2907,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         phase = 'INTERRUPTED';
         result = '本轮已取消，未合入任何候选结果。';
       } else if (!candidate || !sha || [...run.states.values()].includes('failed')) {
+        run.evidence.blockReason = 'WORK_INCOMPLETE';
         result = '本轮存在未完成或未交付任务，未合入。';
       } else if (!changed) {
         const requiresCode = run.tasks.some(t => t.role === 'implement' || t.role === 'docs') || shouldSplitVerificationTask(batch.userGoal, [], run.tasks.flatMap(t => t.targetFiles));
@@ -2883,6 +2919,7 @@ export class Orchestrator implements SupervisorToolHandlers {
         const stillApproved = () => approved.every(name => currentChecks().includes(name));
         const callModel = this.getBatchReviewModel(batch, run);
         if (!approved.length || !stillApproved() || !callModel) {
+          run.evidence.blockReason = !approved.length || !stillApproved() ? 'CHECK_PERMISSION' : 'REVIEW_UNAVAILABLE';
           result = !approved.length || !stillApproved() ? '候选已保留；本工作区未授权自动验证，未合入。' : '候选已保留；请在路由设置中授权当前工作区的 Claude CLI 主控复核，或选择可用的 API 主控。当前未合入。';
         } else {
           let diff: { text: string; truncated: boolean };
@@ -2898,6 +2935,9 @@ export class Orchestrator implements SupervisorToolHandlers {
             cwd: candidate.executionPath, candidateSha: sha, trustedBaseSha: candidate.originalHead,
             checks: approved, approvedChecks: approved, timeoutMs: 180_000, signal: run.controller.signal,
           });
+          if (diff.truncated) run.evidence.blockReason = 'INCOMPLETE_DIFF';
+          if (checks.some(c => c.environmentMissing) && !checks.some(c => c.exitCode !== null && c.exitCode !== 0))
+            run.evidence.blockReason = 'MISSING_DEPENDENCY';
           reviewStarted = true;
           reviewEvent('REVIEWING');
           verdict = await reviewRun({
@@ -2916,6 +2956,7 @@ export class Orchestrator implements SupervisorToolHandlers {
             phase = 'INTERRUPTED';
             result = '本轮已取消，未合入。';
           } else if (verdict.verdict === 'PASS' && (!stillApproved() || (run.supervisorId === 'claude' && !this.cliReviewAllowed(run)))) {
+            run.evidence.blockReason = 'CHECK_PERMISSION';
             result = '主控验收后验证授权已变更，未合入。';
           } else if (verdict.verdict === 'PASS' && run.allowAutoPublish) {
             run.evidence.publishIntent = sha;
@@ -2931,6 +2972,7 @@ export class Orchestrator implements SupervisorToolHandlers {
             phase = verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'BLOCKED';
             result = verdict.verdict === 'NEEDS_REWORK' ? '本轮需要返工，候选未合入。' : '证据检查未完成或主控无法确认，候选未合入。';
           }
+          if (run.evidence.blockReason === 'MISSING_DEPENDENCY') result = '候选环境缺少已声明的依赖。保留交付，请准备独立依赖后重新验收，未合入。';
           if (verified) result += `\n\n验证（同一候选提交）：${verified}。`;
           result += `\n\n${reviewedBySupervisor ? '主控逐项验收' : '本轮复核记录'} · \`${sha.slice(0, 12)}\``;
           for (const reason of verdict.reasons) {
@@ -2960,15 +3002,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       result += '\n\n子任务原文可在任务回执中查看。';
     }
     const success = phase === 'PUBLISHED' || phase === 'NO_CHANGES';
-    for (const thread of threads) {
-      // 子任务 DONE 是回传；验收不通过的批次不能被旧状态视为已完成。
-      if (!success && !(phase === 'REVIEWED' && run.evidence.resumed) && thread.status === 'DONE') {
-        const updated = this.deps.repo.updateThread(thread.id, {
-          status: 'FAILED', progress: 90, latestLine: phase === 'REVIEWED' ? '验收通过，尚未合入' : '已回传，本轮未通过或待验收',
-        });
-        if (updated) this.emit({type: 'THREAD_UPDATED', thread: updated});
-      }
-    }
+    // DONE 表示成员交付；批次验收和 Git 合入由交接单独立表达。
     batch.feedbackEmitted = true;
     const feedback = this.deps.repo.atomicRun(() => {
       const message = this.deps.repo.addMessage({

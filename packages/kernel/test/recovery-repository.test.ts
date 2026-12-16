@@ -183,3 +183,29 @@ test('非 Git 与旧快照仅供查看，缺失的审批证据不会在重启时
     }), /依据|证据|审批/);
   }
 });
+
+test('事件和状态同事务写入；故障回滚，重试只增加一条记录', t=>{
+  const f=fixture(t);
+  const count=()=>f.db.prepare('SELECT count(*) AS n FROM delivery_events WHERE run_id=?').get(f.runId)?.n;
+  assert.equal(count(),1);
+  f.db.exec("CREATE TRIGGER stop_event BEFORE INSERT ON delivery_events BEGIN SELECT RAISE(ABORT,'disk failure'); END");
+  const update=()=>f.repo.saveManagedRun(f.runId,{...f.run,phase:'RUNNING'});
+  assert.throws(update,/disk failure/);
+  assert.equal(count(),1);
+  assert.equal(f.repo.getManagedRun(f.runId)?.revision,f.run.revision);
+  f.db.exec('DROP TRIGGER stop_event');
+  update();
+  assert.equal(count(),2);
+  assert.equal(f.repo.getManagedRun(f.runId)?.phase,'RUNNING');
+});
+
+test('两次写入同一前序方案的下一张卡，持久层拒绝第二张', t=>{
+  const f=fixture(t);
+  const save=(planId:string)=>f.repo.persistPlanMessage({sessionId:f.sessionId,supervisorId:'supervisor',supervisorName:'主控',
+    plan:{planId,previousPlanId:'approved',revisionCount:0,status:'PENDING',planMarkdown:'后续阶段',proposedTasks:f.run.tasks!}});
+  save('next1');
+  assert.throws(()=>save('next2'),/UNIQUE/);
+  const cards=f.restart().listMessagesBySession(f.sessionId).filter(m=>m.planPayload?.previousPlanId==='approved');
+  assert.equal(cards.length,1);
+  assert.equal(cards[0].planPayload?.planId,'next1');
+});

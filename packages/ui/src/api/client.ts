@@ -1,6 +1,7 @@
 import type {
   AgentInfo,
   ApiErrorResponse,
+  DeliveryReceipt,
   BootstrapPayload,
   CliStoreItem,
   CreateCustomAgentRequest,
@@ -184,8 +185,18 @@ export const apiClient = {
     return detail;
   },
 
-  listRecoveries(sessionId: string): Promise<RecoveryPreview[]> {
-    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries`, { cache: 'no-store' });
+  listRecoveries(sessionId: string): Promise<RecoveryPreview[] | {recoveries:RecoveryPreview[]; deliveries:DeliveryReceipt[]}> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries`, { cache: 'no-store', headers:{'X-Delivery-View':'1'} });
+  },
+
+  pendingDeliveries(): Promise<DeliveryReceipt[]> {
+    return requestJson('/api/deliveries/pending', { cache: 'no-store' });
+  },
+
+  checkDelivery({sessionId,runId,revision,candidate}: DeliveryReceipt): Promise<{ok:true;duplicate:boolean}> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/deliveries/${encodeURIComponent(runId)}/check`, {
+      method: 'POST', body: JSON.stringify({revision,candidate}),
+    });
   },
 
   confirmRecovery(sessionId: string, runId: string, payload: RecoveryRequest): Promise<{ ok: true; duplicate: boolean }> {

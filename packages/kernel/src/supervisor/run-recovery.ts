@@ -1,3 +1,4 @@
+import { hasReview, returned } from './delivery.js';
 import type { AgentInfo, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { isDeepStrictEqual } from 'node:util';
 import type { KernelRepository, ManagedRunSnapshot as Snapshot } from '../db/repository.js';
@@ -82,8 +83,9 @@ export class RunRecovery {
       const base = gitBase(run);
       if (!active && !['BLOCKED','NEEDS_REWORK'].includes(run.phase)) {
         const head = await RunIntegration.checkTarget(base);
-        if (run.publishIntent && run.publishIntent === run.candidateSha && run.review?.passed &&
-            run.review.sha === head && run.publishIntent === head && head !== base.originalSha &&
+        assertPolicy(this.repo,run);
+        if (run.publishIntent && run.publishIntent === run.candidateSha && hasReview(run) &&
+            run.review?.sha === head && run.publishIntent === head && head !== base.originalSha &&
             (run.interruptedPhase === 'PUBLISHING' || run.phase === 'PUBLISHED')) {
           preview.reason = '原目标已包含验收结果，只需补记';
           inspection.published = true;
@@ -92,7 +94,6 @@ export class RunRecovery {
         }
         if (head !== base.originalSha) throw new Error('原目标已前进，请保留候选并人工核对');
         if (run.phase === 'PUBLISHED') throw new Error('当前目标与已记录合入结果不一致');
-        assertPolicy(this.repo,run);
         if (run.creatingCandidate) throw new Error('候选创建结果未知，请人工核对');
         const {candidateBranch, candidatePath, candidateSha} = run;
         if (candidateBranch && candidatePath && candidateSha) {
@@ -152,9 +153,9 @@ export class RunRecovery {
           }
         }
         if (rows.some(row=>row.status==='blocked')) preview.reason='有任务无法安全续做，请核对现场';
-        else if (run.phase === 'REVIEWED') {
-          if (!rows.every(r=>r.status==='reuse') || !run.resumed || !run.review?.passed || !candidateSha || run.review.sha !== candidateSha ||
-              !run.review.checks.length || candidateSha === run.originalSha) throw new Error('缺少与候选一致的验收记录');
+        else if (run.phase === 'REVIEWED' || (run.phase === 'INTERRUPTED' && run.interruptedPhase === 'PUBLISHING')) {
+          if (!rows.every(r=>r.status==='reuse') || !hasReview(run) ||
+              (!run.resumed && run.publishIntent !== candidateSha)) throw new Error('缺少与候选一致的验收记录');
           preview.actions.push('publish'); preview.reason='已通过复核，等待确认合入';
         } else {
           preview.actions.push('resume'); preview.reason=rows.every(r=>r.status==='reuse') ? '只重新验收当前候选，不重做实现' : '继续剩余任务，合入前另行确认';
@@ -191,4 +192,31 @@ export function readRecoveryRequest(value:unknown): import('@agent-office/shared
       (req.action === 'reassign' && (!key(req.taskId) || !key(req.agentId))) ||
       (req.taskId !== undefined && !key(req.taskId)) || Object.keys(value).some(k=>!fields.includes(k))) throw new Error('恢复操作或版本无效');
   return req;
+}
+
+/** 只读核对。工作树可以已清理，仍须逐项核对原审批、回执和精确提交。 */
+export async function verifyLanded(repo: KernelRepository, run: Snapshot) {
+  const { tasks } = assertApproved(repo, run);
+  assertPolicy(repo, run);
+  if (!hasReview(run) || run.cancelled || !run.repository || !run.originalBranch || !run.originalSha ||
+      !run.candidateSha || !tasks.length || returned(run).length !== tasks.length ||
+      run.publishIntent !== run.candidateSha || new Set(Object.values(run.taskThreads ?? {})).size !== tasks.length ||
+      !run.attempts?.some(a => !a.invalidated && a.after === run.candidateSha)) {
+    throw new Error('候选与审批、检查或验收证据不一致，请重新验收。');
+  }
+  for (const task of tasks) {
+    const id = run.taskThreads![task.id];
+    const thread = repo.getThreadById(id);
+    const last = run.attempts?.filter(a => a.taskId === task.id).at(-1);
+    if (!last?.before || !last.input || task.dependsOn?.some(dep => {
+      const parent = run.attempts?.filter(a => a.taskId === dep).at(-1);
+      return !parent?.after || last.dependencies?.[dep] !== parent.after;
+    })) throw new Error('依赖或提交依据已变化，请重新验收。');
+    if (!run.threadIds.includes(id) || thread?.sessionId !== run.sessionId ||
+        (thread.runId && thread.runId !== run.runId) || thread.receipt?.status !== 'PASSED') {
+      throw new Error('成员交付回执不完整，请重新验收。');
+    }
+  }
+  await RunIntegration.verifyLanding({workspace:run.workspace, repository:run.repository,
+    originalBranch:run.originalBranch, originalSha:run.originalSha}, run.candidateSha);
 }

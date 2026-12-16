@@ -199,6 +199,21 @@ export class RunIntegration {
     return current;
   }
 
+  static async verifyLanding(input: RecoveryGitBase, expected: string): Promise<void> {
+    try {
+      await assertCommits(input.workspace, input.originalSha, expected);
+      await assertAncestor(input.workspace, input.originalSha, expected);
+      const head = await RunIntegration.checkTarget(input);
+      if (head === expected && head !== input.originalSha) return;
+      if (head === input.originalSha) throw new Error('目标仍在基线，请先手动快进到候选提交。');
+      throw new Error('目标提交已变化，压缩合并或其他提交不能沿用验收，请重新验证。');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.startsWith('目标')) throw error;
+      throw new Error(message.includes('uncommitted') ? '原目录有草稿，请先自行保存并清理。' : '仓库、分支或提交链不匹配，请重新核对。');
+    }
+  }
+
   static async reconnect(input: RecoveryGitCandidate): Promise<RunIntegration> {
     const { repository, originalBranch, originalSha, candidatePath, candidateBranch, candidateSha } = input;
     const workspace = await realpath(input.workspace);

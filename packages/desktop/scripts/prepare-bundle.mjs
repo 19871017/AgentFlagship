@@ -50,7 +50,7 @@ const buildInfo = {
   version: rootPkg.version,
   buildTime: new Date().toISOString(),
   gitCommit,
-  channel: 'stable',
+  channel: 'dev',
 };
 fs.writeFileSync(
   path.join(repoRoot, 'packages', 'ui', 'dist', 'build-info.json'),

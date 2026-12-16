@@ -740,6 +740,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
       case 'THREAD_HANDOFF':
       case 'BATCH_REVIEW_UPDATED':
+        if (event.sessionId === state.activeSession?.id) state.scheduleRecoveryRefresh();
         set({ flowEvents: recordFlowEvent(state.flowEvents, event) });
         break;
 

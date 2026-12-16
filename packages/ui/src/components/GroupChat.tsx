@@ -1472,7 +1472,7 @@ export const GroupChat: React.FC = () => {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const agents = useOfficeStore((s) => s.agents);
   const messages = useOfficeStore((s) => s.messages);
-  const recoveryCount = useOfficeStore((s) => s.recoveries.length + Number(!!s.recoveryError));
+  const recoveryCount = useOfficeStore((s) => s.recoveries.length + s.deliveries.length + Number(!!s.recoveryError));
   const threads = useOfficeStore((s) => s.threads);
   const skills = useOfficeStore((s) => s.skills);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);

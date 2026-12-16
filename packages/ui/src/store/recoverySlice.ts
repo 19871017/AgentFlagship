@@ -1,9 +1,10 @@
-import type { RecoveryAction, RecoveryPreview } from '@agent-office/shared';
+import type { DeliveryReceipt, RecoveryAction, RecoveryPreview } from '@agent-office/shared';
 import type { StateCreator } from 'zustand';
 import { apiClient } from '../api/client';
 import type { OfficeStoreState } from './useOfficeStore';
 
 export interface RecoverySlice {
+  deliveries: DeliveryReceipt[];
   recoveries: RecoveryPreview[];
   recoveryLoading: boolean;
   recoveryPending: RecoveryPreview | null;
@@ -14,7 +15,7 @@ export interface RecoverySlice {
   confirmRecovery: (preview: RecoveryPreview, action: RecoveryAction, agentId?: string) => Promise<void>;
 }
 
-const empty = { recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null };
+const empty = { deliveries: [], recoveries: [], recoveryLoading: false, recoveryPending: null, recoveryError: null };
 
 export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], RecoverySlice> = (set, get) => {
   let generation = 0;
@@ -53,14 +54,23 @@ export const createRecoverySlice: StateCreator<OfficeStoreState, [], [], Recover
         const snapshot = await apiClient.listRecoveries(id);
         if (!current()) return;
         const previous = new Map(get().recoveries.map(item => [item.runId, item]));
-        const recoveries = snapshot
+        const snapshotRows = Array.isArray(snapshot) ? snapshot : snapshot.recoveries;
+        const received = Array.isArray(snapshot) ? [] : snapshot.deliveries;
+        const latest = new Map<string,DeliveryReceipt>();
+        const saved = new Map(get().deliveries.map(d => [d.runId,d]));
+        for (const item of received) {
+          if (item.sessionId !== id) continue;
+          const known = latest.get(item.runId) ?? saved.get(item.runId);
+          latest.set(item.runId, known && known.revision > item.revision ? known : item);
+        }
+        const recoveries = snapshotRows
           .filter(item => item.sessionId === id && item.workspace === workspacePath)
           .map(item => {
             // 其他批次的事件不应关闭本批次确认。相同修订号也需比较现场和成员可用性。
             const prior = previous.get(item.runId);
             return prior && JSON.stringify(prior) === JSON.stringify(item) ? prior : item;
           });
-        set({ recoveries, recoveryLoading: false });
+        set({ deliveries:[...latest.values()], recoveries, recoveryLoading: false });
       } catch (error) {
         if (current()) set({ ...empty, recoveryError: error instanceof Error ? error.message : '读取恢复记录失败' });
       }

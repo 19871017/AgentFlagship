@@ -249,3 +249,81 @@ test('重启只补等待项，双窗口只派一次，复核后须单独确认�
   assert.equal((await service.confirmRecovery(id,runId,publish)).duplicate,true);
   await service.shutdown();
 });
+
+import { projectDelivery } from '../src/supervisor/delivery.js';
+import { readFileSync, unlinkSync } from 'node:fs';
+
+for (const [scenario, reason] of [
+  ['normal','MERGED'], ['unauthorized','CHECK_PERMISSION'], ['draft','AWAITING_MERGE'],
+  ['missing','MISSING_DEPENDENCY'], ['oversize','INCOMPLETE_DIFF'], ['assertion','REWORK'],
+] as const) {
+  test('交接单 · 两阶段 ' + scenario, {timeout:30000}, async t => {
+    const f = fixture(t);
+    const {repo,orchestrator,root,session:{id:sessionId}} = f;
+    if (scenario === 'missing' || scenario === 'assertion') {
+      writeFileSync(path.join(root,'package.json'), JSON.stringify({name:'example', scripts:{test:'node check.cjs'},
+        devDependencies:{'af-fixture-only':'1.0.0'}}));
+      writeFileSync(path.join(root,'check.cjs'), scenario === 'missing'
+        ? "require('af-fixture-only')" : "require('node:assert/strict').equal(2,3)");
+      git(root,'commit','-am','prepare checks');
+    }
+    const base = git(root,'rev-parse','HEAD');
+    const draft = path.join(root,'draft.txt');
+    if (scenario === 'draft') writeFileSync(draft,'未保存\n');
+    if (scenario !== 'unauthorized') repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:['test']}});
+    let writes=0, reviews=0;
+    Object.assign(orchestrator,{
+      executeCliWorker: async (runtime:{assistantOutput:string}, _a:AgentInfo, _t:unknown, dir:string) => {
+        writes++;
+        writeFileSync(path.join(dir,'api.txt'),scenario === 'oversize' ? 'new data\n'.repeat(8100) : 'ok\n');
+        runtime.assistantOutput='已完成实际实现，产物在 api.txt。';return 0;
+      },
+      getBatchReviewModel: () => async ({prompt}:{prompt:string}) => {
+        reviews++;
+        return JSON.stringify({verdict:'PASS',candidateSha:JSON.parse(prompt).candidateSha,
+          reasons:[{message:'已核对候选与验证结果',evidenceIds:['diff','check:test'],taskIds:['api'],criterionIds:['api:1']}]});
+      },
+    });
+    const plan=await orchestrator.proposeExecutionPlan({sessionId,planMarkdown:'保密样本需求',proposedTasks:[task('api')],
+      graphVersion:1,planningInfo:{source:'cli',stage:1,stageCount:2,elapsedMs:1,repair:false,attempts:[]},
+      remainingStages:[[task('docs',['docs.txt'],['api'])]]});
+    await orchestrator.approvePlan(sessionId,{planId:plan.planId});
+    await f.report();
+    const runId='run_'+plan.planId;
+    const get=()=>repo.getManagedRun(runId)!;
+    const cards=()=>repo.listMessagesBySession(sessionId).filter(m=>m.planPayload?.previousPlanId===plan.planId);
+    const receipt=projectDelivery(get());
+    const sha=get().candidateSha!;
+    assert.equal(receipt.reason, reason,JSON.stringify({receipt,summary:get().summary}));
+    assert.equal(receipt.execution,'returned');
+    assert.ok(!JSON.stringify(receipt).includes(root) && !JSON.stringify(receipt).includes('保密样本需求'));
+    assert.equal(repo.listThreadsBySession(sessionId)[0].status,'DONE');
+    assert.notEqual(sha,base);
+    const target=git(root,'rev-parse','HEAD');
+    assert.equal(target,scenario==='normal'?sha:base);
+    assert.equal(cards().length,scenario==='normal'?1:0);
+    assert.equal(writes,1);
+    assert.equal(reviews,['normal','draft'].includes(scenario)?1:0);
+    console.log('AF01',JSON.stringify({scenario,reason,base,sha,target,writes,reviews,receipt}));
+    if (scenario !== 'draft') return;
+    const check=()=>orchestrator.checkDelivery(sessionId,runId,{revision:receipt.revision,candidate:sha});
+    await assert.rejects(check,/草稿/);
+    assert.equal(readFileSync(draft,'utf8'),'未保存\n');
+    unlinkSync(draft);
+    await assert.rejects(check,/基线/);
+    git(root,'merge','--ff-only',sha);
+    const history=git(root,'reflog','show','--format=%H','main');
+    repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:[]}});
+    await assert.rejects(check,/撤销/);
+    repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[root]:['test']}});
+    const verified = await Promise.all([check(),check()]);
+    assert.deepEqual(verified.map(v=>v.duplicate).sort(),[false,true]);
+    assert.equal((await check()).duplicate,true);
+    assert.equal(cards().length,1);
+    assert.equal(cards()[0].planPayload?.status,'PENDING');
+    assert.equal(cards()[0].planPayload?.previousStageSha,sha);
+    assert.equal(get().phase,'PUBLISHED');
+    assert.equal(git(root,'reflog','show','--format=%H','main'),history);
+    assert.deepEqual([writes,reviews],[1,1]);
+  });
+}

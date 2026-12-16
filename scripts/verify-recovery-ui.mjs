@@ -246,3 +246,17 @@ test('快速切换时最后选择生效，旧会话已提交的结果不能刷�
   assert.deepEqual(state().recoveries, [current]);
   assert.equal(state().recoveryError, null);
 });
+
+test('交付快照按会话、批次、修订去重，迟到快照不回退已合入状态',async()=>{
+  const merged = {sessionId:session.id,runId:'run_plan_1',reason:'MERGED',revision:8};
+  const pending = {...merged,reason:'AWAITING_MERGE',revision:5};
+  let deliveries = [pending,merged,pending,{...merged,sessionId:'other'}];
+  globalThis.fetch = async ()=>Response.json({recoveries:[],deliveries});
+  await state().refreshRecoveries();
+  assert.deepEqual(state().deliveries,[merged]);
+  deliveries = [pending];
+  await state().refreshRecoveries();
+  assert.deepEqual(state().deliveries,[merged]);
+  state().resetRecoveries();
+  assert.deepEqual(state().deliveries,[]);
+});

@@ -1,3 +1,4 @@
+import { replanFromRun } from './DeliveryBoard';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -1338,9 +1339,9 @@ export const InspectorPane: React.FC = () => {
               <button
                 type="button"
                 onClick={() =>
-                  void interveneThread(activeThread.id, {
-                    action: activeThread.status === 'PENDING' ? 'resume' : 'retry',
-                  })
+                  activeThread.status === 'PENDING'
+                    ? void interveneThread(activeThread.id, {action:'resume'})
+                    : replanFromRun(activeThread.runId, activeThread.title)
                 }
                 className="h-6 px-2 rounded bg-ao-elevated hover:bg-ao-active border border-ao-hairline text-[11px] text-ao-secondary hover:text-ao-primary flex items-center gap-1 cursor-pointer"
               >
@@ -1352,7 +1353,7 @@ export const InspectorPane: React.FC = () => {
                 ) : (
                   <>
                     <RotateCcw className="w-3 h-3" />
-                    <span>重试</span>
+                    <span>重新规划</span>
                   </>
                 )}
               </button>

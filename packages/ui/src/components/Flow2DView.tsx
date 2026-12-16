@@ -374,6 +374,7 @@ const Flow2DInner: React.FC = () => {
   const threads = useOfficeStore((s) => s.threads);
   const ptyBuffers = useOfficeStore((s) => s.ptyBuffers);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
+  const deliveries = useOfficeStore(s => s.deliveries);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
   const resolvedTheme = useOfficeStore((s) => s.resolvedTheme);
   const selectThread = useOfficeStore((s) => s.selectThread);
@@ -614,7 +615,11 @@ const Flow2DInner: React.FC = () => {
       {visibleThreads.length > 0 && (
         <div data-testid="flow-run-summary" role="status" className="absolute bottom-2 left-3 right-3 z-10 flex gap-3 items-center overflow-x-auto whitespace-nowrap text-[11px] text-ao-secondary bg-ao-glass backdrop-blur-sm rounded-md px-2 py-1 w-fit max-w-[94%]">
           <span>任务 {summary.total} · 运行实例 {summary.running} · 执行成员 {summary.members} · 等待 {summary.waiting}{summary.handoffs.length > 0 && ` · 交接链路 ${summary.handoffs.length}`}</span>
-          {summary.reviews.map(review => (
+          {deliveries.filter(d => visibleThreads.some(t => t.runId === d.runId)).map(d =>
+            <span key={d.runId}>回传 {d.completed}/{d.total} · {d.integration === 'pending' ? '验收通过，待合入' :
+              d.integration === 'merged' ? '已合入' : d.review === 'rework' ? '需返工' :
+              d.review === 'none' ? '无代码变更' : d.attention ? '等我处理' : '待验收'}</span>)}
+          {summary.reviews.filter(r => !deliveries.some(d => d.runId === r.runId)).map(review => (
             <span key={review.runId} title={review.reason}>
               {selectedRunId === 'all' && `${runBatches.find(b => b.runId === review.runId)?.label} · `}
               批次验收{{ REVIEWING: '中', PASSED: '通过', FAILED: '未通过', NEEDS_REWORK: '需返工' }[review.status]}

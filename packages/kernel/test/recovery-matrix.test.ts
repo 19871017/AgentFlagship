@@ -222,3 +222,63 @@ for (const point of points) {
     });
   }
 }
+
+for (const checkpoint of ['合入前','快进后未记账','下一张卡已创建'] as const) {
+  for (let i=1; i<=10; i++) test('AF09 · '+checkpoint+' '+i+'/10', {timeout:30000}, async t => {
+    const f = await interrupt(t, checkpoint === '合入前' ? '验收中' : '快进后未记账');
+    const sha = f.snapshot().candidateSha!;
+    if (checkpoint === '合入前') {
+      f.repo.saveManagedRun(runId, {...f.snapshot(), phase:'PUBLISHING',publishIntent:sha,
+        review:{sha,checks:['test'],passed:true,reasons:['独立验收完成']}});
+    } else if (checkpoint === '下一张卡已创建') {
+      await f.start();
+      assert.equal(f.messages().filter(m=>m.planPayload?.previousPlanId===planId).length,1);
+      // 模拟发卡事务已提交，最终 settled 标志未落盘。
+      f.repo.saveManagedRun(runId, {...f.snapshot(),settled:false});
+    }
+    const history=()=>f.git('reflog','show','--format=%H','main');
+    const before=history();
+    const files=['package.json','check.cjs',...(checkpoint==='合入前'?[]:['api.txt'])];
+    const content=()=>files.map(file=>readFileSync(join(f.workspace,file),'utf8'));
+    const original=content();
+    await f.start();
+    await f.start();
+    assert.equal(history(),before);
+    assert.deepEqual(content(),original);
+    const cards=f.messages().filter(m=>m.planPayload?.previousPlanId===planId);
+    assert.equal(cards.length, checkpoint==='合入前'?0:1);
+    if (cards.length) {
+      assert.equal(cards[0].planPayload?.status,'PENDING');
+      assert.equal(cards[0].planPayload?.previousStageSha,sha);
+    }
+    assert.equal(f.git('rev-parse','HEAD'),checkpoint==='合入前'?f.baseline:sha);
+    assert.deepEqual([f.calls,f.reviews],[[],[]]);
+    console.log('AF09', JSON.stringify({checkpoint,i,base:f.baseline,sha,target:f.git('rev-parse','HEAD'),
+      cards:cards.length,workers:f.calls.length,reviews:f.reviews.length}));
+  });
+}
+
+for (const variant of ['checks','candidate','attempt','branch','advanced','squash','revoked'] as const) {
+  test('接续拒绝失效证据：'+variant, async t=>{
+    const f=await interrupt(t,'快进后未记账');
+    const run=f.snapshot();
+    if (variant==='checks') f.repo.saveManagedRun(runId,{...run,review:{...run.review!,checks:[]}});
+    if (variant==='candidate') f.repo.saveManagedRun(runId,{...run,review:{...run.review!,sha:f.baseline}});
+    if (variant==='attempt') f.repo.saveManagedRun(runId,{...run,attempts:[]});
+    if (variant==='branch') f.git('switch','-c','other');
+    if (variant==='advanced') f.git('commit','--allow-empty','-m','new target');
+    if (variant==='squash') {
+      f.git('reset','--soft',f.baseline);
+      f.git('commit','-m','same tree different SHA');
+      assert.equal(f.git('rev-parse','HEAD^{tree}'),f.git('rev-parse',run.candidateSha!+'^{tree}'));
+      assert.notEqual(f.git('rev-parse','HEAD'),run.candidateSha);
+    }
+    if (variant==='revoked') f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.workspace]:[]}});
+    const head=f.git('rev-parse','HEAD');
+    await f.start();
+    assert.equal(f.git('rev-parse','HEAD'),head);
+    assert.equal(f.snapshot().phase,'INTERRUPTED');
+    assert.equal(f.messages().filter(m=>m.planPayload?.previousPlanId===planId).length,0);
+    assert.deepEqual([f.calls,f.reviews],[[],[]]);
+  });
+}

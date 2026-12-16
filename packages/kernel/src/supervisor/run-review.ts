@@ -20,6 +20,7 @@ export interface VerifiedCheck {
   exitCode: number | null;
   output?: string;
   outputTruncated?: boolean;
+  environmentMissing?: boolean;
 }
 
 export interface RunReviewInput {
@@ -365,7 +366,20 @@ export async function runTrustedChecks(input: RunTrustedChecksInput): Promise<Ve
       }
       const result = await runProcess('npm', ['--offline', '--ignore-scripts', '--no-workspaces', 'run', name], cwd, env, timeoutMs, signal);
       const stable = result.exitCode !== null && await matchesCandidate();
-      results.push({ name, sha: candidateSha, ...result, exitCode: stable ? result.exitCode : null });
+      // 仅在可信清单中声明、隔离目录确实缺失、且诊断能定位这个包时才归类为环境不足。
+      // 不接受一般错误文案作为依据，也不能把断言失败当作通过。
+      const missing = result.output.match(/Cannot find (?:module|package) ['"]((?:@[\w.-]+\/)?[\w-][\w.-]*)['"]/);
+      let environmentMissing = false;
+      if (stable && result.exitCode !== 0 && missing && !result.output.includes('ERR_ASSERTION') &&
+          /\b(?:ERR_)?MODULE_NOT_FOUND\b/.test(result.output)) {
+        const pkg = JSON.parse(baseManifest.output);
+        if ([pkg.dependencies,pkg.devDependencies].some(d => d && Object.hasOwn(d,missing[1]))) {
+          try { await lstat(join(cwd, 'node_modules', missing[1])); }
+          catch (e) { environmentMissing = (e as NodeJS.ErrnoException).code === 'ENOENT'; }
+        }
+      }
+      results.push({ name, sha: candidateSha, ...result, ...(environmentMissing ? {environmentMissing:true} : {}),
+        exitCode: stable && !environmentMissing ? result.exitCode : null });
     }
   } catch {
     return [...results, ...input.checks.slice(results.length).map((name) => record(name, '无法启动可信检查。'))];

@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { getDatabaseSchemaVersion } from './database.js';
+import { projectDelivery } from '../supervisor/delivery.js';
 import type { RunEvidence } from '../supervisor/run-evidence.js';
 import {
   DEFAULT_MODEL_ROUTING_POLICY,
@@ -436,7 +437,23 @@ export class KernelRepository {
     if (!session) return null;
 
     const messages = this.listMessagesBySession(sessionId);
-    const threads = this.listThreadsBySession(sessionId);
+    // 重启后没有内存中的 threadRunIdMap。仅修正展示层，不改写旧线程及日志。
+    const byThread = new Map<string,ManagedRunSnapshot>();
+    for (const run of this.listManagedRuns(sessionId)) {
+      for (const id of run.threadIds) if (!byThread.has(id)) byThread.set(id,run);
+    }
+    const threads = this.listThreadsBySession(sessionId).map(thread => {
+      const run = byThread.get(thread.id);
+      if (run) {
+        thread.runId = run.runId;
+        if (thread.status === 'FAILED' && thread.receipt?.status === 'PASSED' &&
+            ['验收通过，尚未合入','已回传，本轮未通过或待验收'].includes(thread.latestLine ?? '')) {
+          thread.status = 'DONE';
+          thread.progress = 100;
+        }
+      }
+      return thread;
+    });
     const memories = this.listMemoriesByWorkspace(session.workspacePath);
     return {
       session,
@@ -755,6 +772,10 @@ export class KernelRepository {
     return this.atomicRun(() => {
       const session = this.getSessionById(sessionId);
       if (!session) throw new Error('方案所属会话不存在');
+      if (plan.previousPlanId && !approvalMessageId && !existingMessageId && plan.status === 'PENDING') {
+        this.db.prepare('INSERT INTO stage_offers(session_id, previous_plan_id, next_plan_id) VALUES (?, ?, ?)')
+          .run(sessionId, plan.previousPlanId, plan.planId);
+      }
       let message: ChatMessage | null;
       if (approvalMessageId) {
         const card = this.getMessageById(approvalMessageId);
@@ -822,7 +843,8 @@ export class KernelRepository {
       // 快照部分更新时，未提供的字段不应抹掉已记录的回执、审批或取消意图。
       const patch = Object.fromEntries(Object.entries(state).filter(([, value]) => value !== undefined));
       const snapshot = {
-        ...previous, ...patch, runId, revision: (previous?.revision ?? 0) + 1,
+        ...previous, ...patch, runId, sessionId:state.sessionId, phase:state.phase, workspace:state.workspace,
+        threadIds:state.threadIds, goal:state.goal, revision: (previous?.revision ?? 0) + 1,
         schemaVersion: previous ? previous.schemaVersion : 1,
         originalSha: previous?.originalSha ?? state.originalSha,
         repository: previous?.repository ?? state.repository,
@@ -834,6 +856,15 @@ export class KernelRepository {
       };
       this.db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)')
         .run(`orchestration_run:${runId}`, JSON.stringify(snapshot), Date.now());
+      if (this.getSessionById(snapshot.sessionId) && (previous?.phase !== snapshot.phase ||
+          previous?.candidateSha !== snapshot.candidateSha || previous?.review?.sha !== snapshot.review?.sha ||
+          previous?.cancelled !== snapshot.cancelled || previous?.settled !== snapshot.settled)) {
+        const receipt = projectDelivery(snapshot);
+        this.db.prepare(`INSERT INTO delivery_events
+          (run_id, revision, session_id, phase, candidate, reason, checked_json, recorded_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(runId, snapshot.revision, snapshot.sessionId, snapshot.phase,
+            receipt.candidate ?? null, receipt.reason, JSON.stringify(receipt.verified), Date.now());
+      }
     });
   }
 

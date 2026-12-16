@@ -23,6 +23,7 @@ export interface RunEvidence {
   resumed: boolean;
   review: {sha: string; checks: string[]; passed: boolean; reasons: string[]};
   publishIntent: string;
+  blockReason: 'WORK_INCOMPLETE' | 'CHECK_PERMISSION' | 'REVIEW_UNAVAILABLE' | 'MISSING_DEPENDENCY' | 'INCOMPLETE_DIFF' | 'INSUFFICIENT_EVIDENCE';
   feedbackId: string;
   settled: boolean;
   dismissed: boolean;
