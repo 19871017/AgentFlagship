@@ -1,0 +1,60 @@
+# AgentFlagship · v1.6.5 desktop
+
+**Coordinate local coding CLIs in a Git repository. Approve the plan, run tasks in separate worktrees, and check each requirement against the candidate commit before merging.** If a worker stops, resume the unfinished work instead of starting over.
+
+[Download AgentFlagship-1.6.5-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.6.5/AgentFlagship-1.6.5-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.6.5/SHA256SUMS) · [Release notes](./docs/releases/v1.6.5.md) · [简体中文](./README.md) · [MIT](./LICENSE)
+
+[![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS on Apple Silicon only. Ad hoc signed, not Developer ID signed or notarized.
+
+![The plan proposes Codex for the API and withholds a documentation recommendation due to limited data](./docs/media/workstation.png)
+
+## One seat, 32 concurrent requests
+
+One success is correct if there is one seat left. But did the other 31 requests receive a sold-out response? Will retrying the winning request charge the inventory twice? A worker saying “done” does not answer either question.
+
+1. **Before dispatch:** inspect dependencies, file ownership and the first dispatch budget. Project history can suggest a worker for a role. Small samples produce no recommendation. Selection alone does not start the job.
+2. **After a handoff:** if the docs worker exits, inspect the verified API commit and remaining attempts. Reassign the docs and confirm continuation separately. The failed draft is not silently included.
+3. **Before merging:** filter the acceptance matrix for missing evidence. A diff is not a test. Returned work, verified work and a merge into the target branch are separate states.
+
+![30 seconds of synthetic scenarios: budget, assignment, interruption, reassignment and missing evidence](./docs/media/dispatch.gif)
+
+These are edited captures of separate fixtures running in the application, not a continuous live model session, user feedback or a benchmark. The temporary workspace label has been masked. The interface is in Chinese.
+
+### Try the rule without a model
+
+From the repository root run `node --test examples/last-seat/seat.test.mjs`. The [last-seat sample](./examples/last-seat/README.md) uses in-memory state in a single process, not a distributed database. To try the desktop workflow, copy the sample into a new Git repository, make an initial commit, open that workspace, and request a **plan only** for the API and docs. Review the proposed tests before approving anything.
+
+The default concurrency is three workers (configurable from one to six), with up to twelve tasks per stage. Concurrent jobs require independent write scopes and available, compatible workers. Local CLIs such as Claude Code, Codex CLI and Gemini CLI need their own setup. Detection is not proof of authentication or role support.
+
+## Install or upgrade
+
+Download both files above to the same folder. Run `shasum -a 256 -c SHA256SUMS`. Stop unless it reports `AgentFlagship-1.6.5-arm64.dmg: OK`. Quit the previous app and back up `~/.agenthub/` before replacing the app in Applications. Restore a matching backup for a downgrade.
+
+This personal build is not notarized. Ad hoc signing and hashes do not prove publisher identity. Only if you trust the source and have verified the download, and the sole remaining issue is a quarantine warning, remove the attribute on this app alone:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/AgentFlagship.app
+```
+
+## Run from source
+
+Use Node.js 24.18.0, pnpm 12.16.1, Git and a supported CLI or configured API provider. Run these commands at the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm dev:desktop
+```
+
+For browser development, run `pnpm dev` **instead**. Open http://127.0.0.1:5173 and follow the local pairing prompt. Do not share the temporary pairing material. On Apple Silicon use `pnpm package:mac` and `pnpm verify:mac` for a local image and an isolated upgrade rehearsal.
+
+## Trust and project policy
+
+Worktrees separate checkouts, not OS permissions. Only approve scripts in trusted repositories. The selected provider may receive prompts, source or diffs and may charge for calls. Local history and settings are stored in `~/.agenthub/`. Do not publish the database, unredacted logs or private code.
+
+Every published tag must have a Release; the version in both READMEs must match the downloadable build. Historical source archives are not desktop installers. See the [release checklist](./docs/RELEASING.md), [architecture](./docs/ARCHITECTURE.md), [contribution guide](./CONTRIBUTING.md) and [security policy](./SECURITY.md).
+
+Project code is [MIT licensed](./LICENSE), Copyright (c) 2026 19871017. Third-party CLI names, icons, logos and trademarks belong to their respective owners. MIT does not grant trademark rights or imply endorsement. Third-party code and assets retain their licenses, including [Magpie](./packages/ui/src/vendor/MAGPIE-AGENT-OFFICE-LICENSE.txt) and [Kenney](./packages/ui/public/models/LICENSE-CC0.txt).

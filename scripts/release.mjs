@@ -59,7 +59,12 @@ async function main(mode) {
   assert.equal(channel, 'stable');
   const tag = 'v' + version;
   const file = fileName(version);
-  checkLinks(readFileSync(join(root, 'README.md'), 'utf8'), version);
+  for (const name of ['README.md', 'README.en.md']) {
+    const text = readFileSync(join(root, name), 'utf8');
+    assert.ok(text.startsWith('# AgentFlagship · v' + version + ' '), name + ' 标题版本不一致');
+    assert.ok(text.includes('](./docs/releases/' + tag + '.md)'), name + ' 版本说明不一致');
+    checkLinks(text, version);
+  }
   if (mode === 'check') return;
   if (mode === 'audit') {
     const list = endpoint => JSON.parse(gh('api', '--paginate', '--slurp', 'repos/' + repo + '/' + endpoint + '?per_page=100')).flat();
