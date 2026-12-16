@@ -1,0 +1,78 @@
+"""Real Chrome, production renderer and local kernel; no model calls. Only generated projects."""
+import shutil, socket, subprocess, sys, tempfile
+from pathlib import Path
+from browser_session import connect
+from playwright.sync_api import expect, sync_playwright
+
+root=Path(__file__).resolve().parents[1]
+out=Path(sys.argv[1]).resolve()
+out.mkdir(parents=True,exist_ok=True)
+with sync_playwright() as api:
+    browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader'])
+    for case,label in [('ADVICE','待审批'),('DESK_FAILURE','执行异常'),('CHECK_PERMISSION','待授权验证'),('MISSING_DEPENDENCY','缺少依赖'),
+                       ('AWAITING_MERGE','待合入'),('INCOMPLETE_DIFF','差异不完整'),('MERGED','已合入')]:
+        with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
+            url=f'http://127.0.0.1:{port}/'
+            proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
+                'scripts/delivery-fixture.mts',str(port),case],cwd=root,stdout=subprocess.PIPE,text=True,
+                env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1'))
+            page=browser.new_page(viewport={'width':1440,'height':960},locale='zh-CN')
+            page.set_default_timeout(12000)
+            errors=[]; mutations=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            def local(route):
+                req=route.request
+                if not req.url.startswith(url): return route.abort()
+                if req.method!='GET' and any(x in req.url for x in ['/approve','/confirm','/merge','/retry','/check-delivery']):
+                    mutations.append(req.url.split('?')[0]); return route.abort()
+                route.continue_()
+            page.route('**/*',local)
+            try:
+                assert any(line.startswith('AF_READY') for line in proc.stdout)
+                page.goto(url,wait_until='domcontentloaded'); connect(page,tmp)
+                page.get_by_text('内核已连接',exact=True).first.wait_for()
+                page.get_by_test_id('view-tab-3d').click()
+                inbox=page.get_by_test_id('desk-inbox')
+                tags=page.get_by_test_id('desk-tag')
+                tag=tags.filter(has_text=label).first
+                expect(tag).to_be_visible(timeout=20000)
+                page.wait_for_timeout(500)
+                page.screenshot(path=str(out/(case+'.png')))
+                if case=='ADVICE':
+                    expect(inbox.locator('[data-desk-target=approval]')).to_have_count(1)
+                    tag.click()
+                    expect(page.locator('[id^="approval-"]:focus')).to_have_count(1)
+                elif case=='DESK_FAILURE':
+                    expect(inbox.locator('[data-desk-target=thread]')).to_have_count(1)
+                    tag.click()
+                    expect(page.get_by_test_id('terminal-live-status')).to_be_visible()
+                elif case=='MERGED':
+                    expect(inbox).to_have_count(0)
+                    expect(page.locator('[data-desk-action]')).to_have_count(0)
+                else:
+                    target=inbox.locator('[data-desk-target=receipt]')
+                    expect(target).to_have_count(1)
+                    expect(target).to_contain_text(label)
+                    (target if case in ('INCOMPLETE_DIFF','AWAITING_MERGE') else tag).click()
+                    expect(page.locator('[data-delivery-run="run_plan_demo"]:focus')).to_have_attribute('data-reason',case)
+                    if case=='MISSING_DEPENDENCY':
+                        # Navigating to the receipt closes the dock. Reopen before severing the real socket.
+                        page.get_by_test_id('view-tab-3d').click()
+                        expect(tag).to_be_visible(timeout=20000)
+                        proc.terminate(); proc.wait(timeout=10)
+                        expect(inbox).to_contain_text('离线快照')
+                        expect(inbox.locator('button')).to_have_count(0)
+                        expect(tags.first).to_be_disabled()
+                assert not errors and not mutations,(errors,mutations)
+                print('PASS',case,'no implicit action',flush=True)
+            except Exception:
+                print(case,'tags',page.get_by_test_id('desk-tag').all_text_contents(),'inbox',page.get_by_test_id('desk-inbox').all_text_contents())
+                page.screenshot(path=str(out/(case+'-failed.png')))
+                raise
+            finally:
+                page.close()
+                if proc.poll() is None:
+                    proc.terminate(); proc.wait(timeout=10)
+    browser.close()

@@ -131,7 +131,7 @@ export function DeliveryCard({item:d}:{item:DeliveryReceipt}) {
     ['合入', {pending:'待合入',merged:'已合入',none:'未合入'}[d.integration]],
   ];
   return (
-    <article data-testid="delivery-card" data-reason={d.reason}
+    <article tabIndex={-1} data-delivery-run={d.runId} data-testid="delivery-card" data-reason={d.reason}
       className="rounded-xl border border-ao-hairline bg-ao-surface text-ao-secondary p-3 space-y-2.5 text-[12px] leading-5 [overflow-wrap:anywhere]">
       <header className="flex items-center flex-wrap gap-x-2">
         <GitBranch size={14} className={d.attention?'text-amber-600':'text-ao-secondary'}/>

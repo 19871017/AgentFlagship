@@ -1,10 +1,21 @@
-# AgentFlagship · v1.9.0 桌面版
+# AgentFlagship · v2.0.0 桌面版
 
-**一个项目还在跑，另一个项目等你确认。** 切换标签不用停工，在总览里定位待确认的方案和待合入的提交。每个项目仍由多个本地 CLI 分工作树交付，中断后只接力未完成的部分。
+**工位上写着「已回传」，为什么还没合入？** 在 3D 办公室点开「待授权验证」，就能找到这一批的交付回执。核对候选提交和待执行的检查，再决定是否授权。切到另一个项目，不用先停下手里的任务。
 
-[下载 AgentFlagship-1.9.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.9.0/AgentFlagship-1.9.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.9.0/SHA256SUMS) · [版本说明](./docs/releases/v1.9.0.md) · [English](./README.en.md) · [MIT](./LICENSE)
+[下载 AgentFlagship-2.0.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v2.0.0/AgentFlagship-2.0.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v2.0.0/SHA256SUMS) · [版本说明](./docs/releases/v2.0.0.md) · [English](./README.en.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS Apple Silicon · 仅本地 ad hoc 签名，未经 Apple 公证。先核对安装说明和校验值。
+
+**v2.0.0 是最终开源版。** GitHub 在本版发布后停止更新，源码、安装包和历史版本保留。后续改动仅供作者本地自用，不再发布功能或修复。已有 MIT 授权不变。
+
+### 从工位找到需要你处理的事
+
+点主控工位查看待审批方案，点异常成员查看终端，点受阻批次查看回执。工位不在镜头里，也可以从「本会话待处理」进入。点击只负责定位，不代替审批、授权或合入；断线时只显示快照。
+
+![合成项目实测：研发已回传，验证脚本仍需授权，尚未合入](./docs/media/desk-v2.png)
+
+**版本路线：** 1.6.6 接续实证 → 1.7 多项目 → 1.8 团队模板 → 1.9 项目权限 → 2.0 工位联动、结束公开迭代。[终版自测与边界](./docs/selftest/v2.0.0.md) · [逐次数据](./docs/selftest/v2.0.0.json)
+
 
 [Skill / MCP 插件](./docs/plugins.md) · 升级后每个项目从关闭状态开始。打开「设置 → Skill / MCP」，按需确认权限；禁用后拒绝新调用。
 
@@ -46,7 +57,7 @@ node --test examples/last-seat/seat.test.mjs
 
 ## 安装与升级
 
-下载上面的 DMG 和 SHA256SUMS，放在同一目录运行 `shasum -a 256 -c SHA256SUMS`。确认输出为 `AgentFlagship-1.9.0-arm64.dmg: OK` 才继续。退出旧版，备份 `~/.agenthub/`，打开镜像，把应用拖入「应用程序」。若要降级，请恢复与旧版匹配的备份。
+下载上面的 DMG 和 SHA256SUMS，放在同一目录运行 `shasum -a 256 -c SHA256SUMS`。确认输出为 `AgentFlagship-2.0.0-arm64.dmg: OK` 才继续。退出旧版，备份 `~/.agenthub/`，打开镜像，把应用拖入「应用程序」。若要降级，请恢复与旧版匹配的备份。
 
 - **macOS 首次打开（未使用 Developer ID 签名，未经 Apple 公证）**：个人自用构建不做付费公证。本地 ad hoc 签名不证明开发者身份。只在确认安装包来自本仓库 Release 且 SHA-256 与该版本公布的校验值一致后，才考虑以下操作；没有可核对的校验值、校验失败或怀疑包已损坏时请停止，改从源码构建。如果只是 macOS 隔离提示，确认信任后可仅移除这个应用的隔离属性，不要关闭系统安全检查：
   ```bash

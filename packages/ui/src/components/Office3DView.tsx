@@ -8,6 +8,7 @@ import {
   type PlanStatus,
   type ThreadNode,
 } from '@agent-office/shared';
+import { deskSignals, type DeskAction } from '../utils/deskSignals';
 import { apiClient } from '../api/client';
 import { useOfficeStore } from '../store/useOfficeStore';
 import { SIGNAL_COLORS, getThreadStatusMeta } from '../utils/format';
@@ -113,7 +114,34 @@ function mapSupervisorToMagpieStatus(planStatus: PlanStatus): MagpieSceneAgent['
   }
 }
 
+// Navigation only: never acknowledge, grant permission, merge or retry here.
+function openDeskAction(action: DeskAction) {
+  const state = useOfficeStore.getState();
+  if (state.activeSession?.id !== action.sessionId || state.wsStatus !== 'connected') return;
+  const live = deskSignals(action.sessionId, state.messages, state.threads, state.deliveries, true);
+  const target = live.actions.find(a => a.key === action.key);
+  if (!target) return;
+  state.closeStageFloat();
+  if (target.type === 'thread') {
+    state.selectThread(target.threadId, true, true, 'terminal');
+  } else if (target.type === 'approval') {
+    useOfficeStore.setState({ planFocus:target.messageId, historyDrawerOpen:false });
+  } else {
+    useOfficeStore.setState({ deliveryFocus:target.runId, selectedRunId:target.runId, historyDrawerOpen:false });
+    requestAnimationFrame(() => {
+      const current = useOfficeStore.getState();
+      if (current.activeSession?.id !== target.sessionId || current.deliveryFocus !== target.runId) return;
+      const card = Array.from(document.querySelectorAll<HTMLElement>('[data-delivery-run]'))
+        .find(el => el.dataset.deliveryRun === target.runId && el.getClientRects().length > 0);
+      card?.scrollIntoView({block:'center'});
+      card?.focus({preventScroll:true});
+    });
+  }
+}
+
 interface WorkerTagMeta {
+  action?: DeskAction;
+  signal?: string;
   key: string;
   label: string;
   subLabel?: string;
@@ -138,11 +166,14 @@ function buildMagpieSceneData(
   supervisorAgentId: string | undefined,
   planStatus: PlanStatus,
   workspacePath: string,
+  signals: ReturnType<typeof deskSignals>,
+  connected: boolean,
   routeOnly = false,
 ): MappedSceneData {
   const sceneAgents: MagpieSceneAgent[] = [];
   const metaByKey = new Map<string, WorkerTagMeta>();
 
+  const approval = signals.actions.find(a=>a.type === 'approval');
   const agentsWithThreads = new Set(threads.map((t) => t.agentId));
   const agentLookup = new Map(agents.map((a) => [a.id, a]));
 
@@ -152,6 +183,7 @@ function buildMagpieSceneData(
     const agent = agentLookup.get(thread.agentId);
     const meta = getThreadStatusMeta(thread.status);
     const color = resolveAgentColor(thread.agentId, thread.agentName);
+    const signal = signals.byThread.get(thread.id);
     const progress = thread.status === 'DONE' ? 100 : Math.round(thread.progress);
 
     sceneAgents.push({
@@ -161,7 +193,7 @@ function buildMagpieSceneData(
         name: thread.agentName,
         color,
       },
-      status: mapThreadToMagpieStatus(thread.status),
+      status: !connected ? 'idle' : signal?.action?.type === 'receipt' ? 'waiting' : mapThreadToMagpieStatus(thread.status),
       title: thread.title,
       project: workspacePath,
       step: thread.latestLine,
@@ -171,24 +203,26 @@ function buildMagpieSceneData(
       key,
       label: thread.agentName,
       subLabel: thread.title,
-      dotColor: meta.color,
+      signal: signal?.label,
+      action: signal?.action,
+      dotColor: !connected ? SIGNAL_COLORS.idle : signal?.action?.type === 'receipt' ? '#d97706' : meta.color,
       isSupervisor: false,
       threadId: thread.id,
       agentName: agent?.name ?? thread.agentName,
-      progress,
+      progress: connected && !signal?.action ? progress : undefined,
     });
   }
 
   // 2. 在岗成员（若开启「仅本次路由成员」，则只保留主控与有任务的成员）
   const installed = agents.filter((a) => a.installed);
   for (const agent of installed) {
-    const isSup = agent.id === supervisorAgentId || agent.isSupervisor;
+    const isSup = supervisorAgentId ? agent.id === supervisorAgentId : agent.isSupervisor;
     if (routeOnly && !isSup && !agentsWithThreads.has(agent.id)) continue;
     // 主控始终显示在办公室指挥或休息；非主控若已在执行线程则避免重复占位
     if (!isSup && agentsWithThreads.has(agent.id)) continue;
 
     const key = `agent:${agent.id}`;
-    const magpieStatus = isSup ? mapSupervisorToMagpieStatus(planStatus) : 'idle';
+    const magpieStatus = !connected || !isSup ? 'idle' : approval ? 'waiting' : mapSupervisorToMagpieStatus(planStatus);
     const dotColor =
       magpieStatus === 'executing'
         ? SIGNAL_COLORS.running
@@ -215,7 +249,8 @@ function buildMagpieSceneData(
     metaByKey.set(key, {
       key,
       label: agent.displayName,
-      subLabel: isSup && planStatus === 'AWAITING_PLAN_APPROVAL' ? '方案待确认' : undefined,
+      signal: !connected ? '离线快照' : isSup ? approval?.label : undefined,
+      action: isSup ? approval : undefined,
       dotColor,
       isSupervisor: isSup,
       agentName: agent.name,
@@ -233,6 +268,9 @@ const Office3DInner: React.FC = () => {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const agents = useOfficeStore((s) => s.agents);
   const threads = useOfficeStore((s) => s.threads);
+  const messages = useOfficeStore(s=>s.messages);
+  const deliveries = useOfficeStore(s=>s.deliveries);
+  const connected = useOfficeStore(s=>s.wsStatus === 'connected');
   const impact = useOfficeStore(s=>s.impactFocus);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const selectedRunId = useOfficeStore((s) => s.selectedRunId);
@@ -343,13 +381,16 @@ const Office3DInner: React.FC = () => {
     };
   }, []);
 
+  const sessionId = activeSession?.id;
+  const signals = useMemo(() => deskSignals(sessionId, messages, threads, deliveries, connected),
+    [sessionId, messages, threads, deliveries, connected]);
   const scopedThreads = useMemo(() => {
-    if (threads.length === 0) return [];
-    if (selectedRunId === 'all') return threads;
-    const batches = groupThreadsIntoRuns(threads);
+    const current = threads.filter(t => t.sessionId === sessionId);
+    if (selectedRunId === 'all' || current.length === 0) return current;
+    const batches = groupThreadsIntoRuns(current);
     if (selectedRunId === 'latest') return batches[0]?.threads ?? [];
     return batches.find((b) => b.runId === selectedRunId)?.threads ?? batches[0]?.threads ?? [];
-  }, [selectedRunId, threads]);
+  }, [selectedRunId, threads, sessionId]);
 
   const mappedData = useMemo(
     () =>
@@ -359,7 +400,7 @@ const Office3DInner: React.FC = () => {
         activeSession?.supervisorAgentId,
         activeSession?.planStatus ?? 'IDLE',
         activeSession?.workspacePath || workspacePath,
-        routeOnly,
+        signals, connected, routeOnly,
       ),
     [
       agents,
@@ -367,7 +408,7 @@ const Office3DInner: React.FC = () => {
       activeSession?.supervisorAgentId,
       activeSession?.planStatus,
       activeSession?.workspacePath,
-      workspacePath,
+      workspacePath, signals, connected,
       routeOnly,
     ],
   );
@@ -389,7 +430,10 @@ const Office3DInner: React.FC = () => {
     const lastState = lastAnchorStateRef.current;
     // 仅高亮时为重叠工位错开名牌，避免挡住同一验收项的其他入口。
     const placed: {x:number; y:number}[] = [];
-    const highlight = !!labelRefs.current.size && anchors.some(a=>labelRefs.current.get(a.key)?.dataset.impacted);
+    const highlight = anchors.some(a => {
+      const tag = labelRefs.current.get(a.key);
+      return tag?.dataset.impacted || tag?.dataset.deskAction;
+    });
     visibleKeys.clear();
     for (const anchor of anchors) {
       visibleKeys.add(anchor.key);
@@ -406,7 +450,7 @@ const Office3DInner: React.FC = () => {
         if (highlight) {
           const start = ry;
           let offset = 0;
-          while (placed.some(p=>Math.abs(p.x-rx)<210 && Math.abs(p.y-ry)<28)) {
+          while (placed.some(p=>Math.abs(p.x-rx)<260 && Math.abs(p.y-ry)<28)) {
             offset++;
             const shift = Math.ceil(offset/2)*30;
             ry = start + (offset%2 && start-shift > 65 ? -shift : shift);
@@ -435,7 +479,8 @@ const Office3DInner: React.FC = () => {
   const handleActivateKey = useCallback(
     (key: string) => {
       const meta = metaByKeyRef.current.get(key);
-      if (!meta) return;
+      if (!meta || useOfficeStore.getState().wsStatus !== 'connected') return;
+      if (meta.action) return openDeskAction(meta.action);
       sceneRef.current?.setSelected(key);
       if (meta.threadId) {
         selectThread(meta.threadId, true, true);
@@ -698,6 +743,9 @@ const Office3DInner: React.FC = () => {
           return (
             <button
               data-impacted={impacted || undefined}
+              data-desk-action={tag.action?.type}
+              data-testid="desk-tag"
+              disabled={!connected}
               key={tag.key}
               ref={(node) => {
                 if (node) labelRefs.current.set(tag.key, node);
@@ -720,7 +768,10 @@ const Office3DInner: React.FC = () => {
                 style={{ backgroundColor: tag.dotColor }}
               />
               <span className="font-medium max-w-[110px] truncate">{tag.label}</span>
-              {tag.subLabel && (
+              {tag.signal && <span className={tag.action ? 'font-semibold text-amber-700 dark:text-amber-300' : 'text-ao-secondary'}>
+                {tag.signal}{tag.action && ' ↗'}
+              </span>}
+              {tag.subLabel && !tag.action && (
                 <span className="text-[10px] text-ao-muted max-w-[110px] truncate hidden sm:inline">
                   · {tag.subLabel}
                 </span>
@@ -845,6 +896,21 @@ const Office3DInner: React.FC = () => {
           })}
         </div>
       </div>
+
+      {(!connected || signals.actions.length > 0) && (
+        <div data-testid="desk-inbox" aria-label="本会话待处理"
+          className="absolute z-10 bottom-2 left-3 right-3 flex items-center gap-2 overflow-x-auto rounded-lg bg-ao-glass backdrop-blur-md shadow-sm border border-ao-hairline p-1.5 text-[11px] text-ao-primary whitespace-nowrap">
+          <span className="font-medium pl-1">{connected ? '本会话待处理 · ' + signals.actions.length : '离线快照 · 重连后可处理'}</span>
+          {signals.actions.map(a => (
+            <button key={a.key} type="button" data-desk-target={a.type} title={a.detail}
+              className="shrink-0 flex items-center gap-1.5 rounded-md px-2 py-1 border border-ao-hairline bg-ao-surface hover:bg-ao-active"
+              onClick={() => openDeskAction(a)}>
+              <strong className="text-amber-700 dark:text-amber-300">{a.label}</strong>
+              <span className="truncate max-w-[140px]">{a.detail}</span> ↗
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* 右侧 DIY 建模与灯光控制悬浮抽屉 */}
       <Office3DDiyDrawer

@@ -96,12 +96,13 @@ test('usage scoped by session + path; repeated call ids, mismatched runs, missin
   assert.doesNotMatch(JSON.stringify(projects),/unique-body-must-not-leak/);
 });
 
-test('two same-name Git projects overlap on one scheduler; switch, close, review and restart never cross sessions',async t=>{
+for (const count of [2,8]) test(count+' same-name Git projects share two workers; switch, close, review and restart never cross sessions',async t=>{
   const { root,path,db,repo,board,a,b,focus }=fixture(t);
+  const projects=[a,b,...Array.from({length:count-2},(_,i)=>repo.createSession({},join(root,'queued-'+i,'repo'),'supervisor'))];
   const previous={HOME:process.env.HOME,TMPDIR:process.env.TMPDIR};
   process.env.HOME=process.env.TMPDIR=root;
   const git=(cwd:string,...args:string[])=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-  for(const s of [a,b]) {
+  for(const s of projects) {
     const cwd=s.workspacePath;
     mkdirSync(cwd,{recursive:true}); git(cwd,'init','-qb','main');
     git(cwd,'config','user.name','Selftest'); git(cwd,'config','user.email','test@example.invalid');
@@ -110,10 +111,12 @@ test('two same-name Git projects overlap on one scheduler; switch, close, review
     writeFileSync(join(cwd,'check.cjs'),"const fs=require('fs');require('node:assert').equal(fs.readFileSync('out.txt','utf8'),fs.readFileSync('owner','utf8'))");
     git(cwd,'add','.'); git(cwd,'commit','-qm','base');
   }
-  repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[a.workspacePath]:['test'],[b.workspacePath]:['test']}});
+  repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:Object.fromEntries(projects.map(s=>[s.workspacePath,['test']]))});
   let release!:()=>void;
   const barrier=new Promise<void>(resolve=>{release=resolve;});
   const started:string[]=[];
+  const busy=new Set<string>();
+  let peak=0;
   const service=new Orchestrator({repo,worktreeManager:new WorktreeManager(),scanner:{setAgentRuntimeOverlay(){}},
     broadcast(){},getSupervisorMcpConfigPath:()=>undefined} as unknown as OrchestratorDeps);
   let stopped=false;
@@ -124,26 +127,29 @@ test('two same-name Git projects overlap on one scheduler; switch, close, review
       isSupervisor:id==='supervisor',kind:'cli',status:'IDLE',progress:0,modelId:'test-free',executablePath:'/unit-test-cli'})),
     broadcastAgentsUpdated(){},listPrerequisiteSkills:()=>[],
     async executeCliWorker(runtime:{sessionId:string;assistantOutput:string},_agent:AgentInfo,_thread:unknown,cwd:string){
+      assert.ok(!busy.has(_agent.id)); busy.add(_agent.id); peak=Math.max(peak,busy.size);
       started.push(runtime.sessionId); await barrier;
+      busy.delete(_agent.id);
       assert.equal(readFileSync(join(cwd,'owner'),'utf8'),runtime.sessionId);
       writeFileSync(join(cwd,'out.txt'),runtime.sessionId); runtime.assistantOutput='已写入本项目文件，等待验收。'; return 0;
     },
     getBatchReviewModel:()=>async({prompt}:{prompt:string})=>JSON.stringify({verdict:'PASS',candidateSha:JSON.parse(prompt).candidateSha,
       reasons:[{message:'按项目文件内容与测试核验',evidenceIds:['diff','check:test'],taskIds:['out'],criterionIds:['out:1']}]}),
   });
-  focus(a.id); focus(b.id);
+  for (const s of projects) focus(s.id);
   const propose=(sessionId:string)=>service.proposeExecutionPlan({sessionId,planMarkdown:'同名文件隔离',graphVersion:1,
     proposedTasks:[task('out')],planningInfo:{source:'cli',stage:1,stageCount:1,elapsedMs:1,repair:false,attempts:[]}});
-  const [pa,pb]=await Promise.all([propose(a.id),propose(b.id)]);
-  assert.equal(board.overview().projects.flatMap(p=>p.approvals).length,2);
-  await Promise.all([service.approvePlan(a.id,{planId:pa.planId}),service.approvePlan(b.id,{planId:pb.planId})]);
-  await waitFor(()=>started.length===2,'both workers behind barrier');
-  assert.deepEqual([...started].sort(),[a.id,b.id].sort());
+  const plans=await Promise.all(projects.map(s=>propose(s.id)));
+  assert.equal(board.overview().projects.flatMap(p=>p.approvals).length,count);
+  await Promise.all(projects.map((s,i)=>service.approvePlan(s.id,{planId:plans[i].planId})));
+  await waitFor(()=>started.length>=2,'both workers behind barrier');
+  assert.equal(started.length,2);
+  assert.equal(new Set(started).size,2);
   focus(a.id); board.change({type:'close',path:b.workspacePath});
   for(const card of board.overview().projects) {assert.equal(card.activeRuns,1); assert.equal(card.approvals.length,0);}
   release();
-  await waitFor(()=>[a,b].every(s=>repo.listMessagesBySession(s.id).some(m=>m.type==='EXECUTION_FEEDBACK')),'both deliveries');
-  for(const s of [a,b]) {
+  await waitFor(()=>projects.every(s=>repo.listMessagesBySession(s.id).some(m=>m.type==='EXECUTION_FEEDBACK')),'all deliveries');
+  for(const s of projects) {
     const run=repo.listManagedRuns(s.id)[0];
     assert.equal(run.phase,'PUBLISHED',run.summary);
     assert.equal(readFileSync(join(s.workspacePath,'out.txt'),'utf8'),s.id);
@@ -158,8 +164,11 @@ test('two same-name Git projects overlap on one scheduler; switch, close, review
   const reloaded=new KernelRepository(fresh); reloaded.recoverManagedRuns();
   assert.deepEqual(new ProjectWorkbench(fresh,reloaded).overview(),before);
   assert.equal(before.projects.find(p=>p.path===b.workspacePath)?.approvals.length,1);
-  assert.equal(started.length,2);
+  assert.deepEqual([...started].sort(),projects.map(s=>s.id).sort());
+  assert.equal(peak,2); assert.equal(busy.size,0);
+  assert.equal(before.projects.length,count);
   fresh.close();
+  console.log('AF_PARALLEL '+JSON.stringify({projects:count,peak,queued:count-peak,published:started.length,reopened:true}));
 });
 
 test('stop a session does not discard the status of another resident worker',async t=>{

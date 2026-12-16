@@ -43,6 +43,9 @@ if(scenario==='ADVICE'){
     plan:{planId:'preview',status:'PENDING',revisionCount:0,planMarkdown:'接口和帮助文档分别交付',
       proposedTasks:['api','docs'].map((id,i)=>({id,agentId:i?'gemini':'codex',title:i?'编写帮助文档':'实现预约接口',
       executionSpec:'按照方案交付',role:i?'docs':'implement',writeScope:[id+'.txt'],targetFiles:[id+'.txt'],dependsOn:[]}))}});
+} else if (scenario === 'DESK_FAILURE') {
+  repo.createThread({sessionId:session.id,agentId:'qa',agentName:'测试',title:'复核预约接口',latestLine:'未成功退出',
+    status:'FAILED',progress:30,targetFiles:[],executionSpec:'测试场景',attachments:[],logSnapshot:'fixture-only-exit',attempt:1,maxAttempts:3});
 } else if (scenario === 'QUALITY' || scenario === 'QUALITY_PASS') {
   const git=(...args:string[])=>execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim();
   git('init','-q','-b','main');git('config','user.name','Fixture');git('config','user.email','demo@example.invalid');

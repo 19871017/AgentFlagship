@@ -1,5 +1,7 @@
 # 贡献指南 · Contributing
 
+> v2.0.0 后上游停止公开迭代。本指南供本地复验或自行维护分支使用，不再安排上游合并。 / Upstream is frozen after v2.0.0. These notes are for local verification and independent forks.
+
 请从一个可复现的问题开始：在哪一步、预期发生什么、实际发生什么？建议用 [最后一席](./examples/last-seat/README.md) 的副本，不使用真实客户项目。安全问题请走 [安全报告](./SECURITY.md)，不要提交公开复现。
 
 ## 本地验证
