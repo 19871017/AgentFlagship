@@ -31,6 +31,7 @@ import {
 import { flowSummary } from '../utils/flowEvents';
 import { groupThreadsIntoRuns } from '../utils/threadBatches';
 import { AgentTaskNode, type AgentTaskFlowNode } from './AgentTaskNode';
+import { RecoveryPanel } from './RecoveryPanel';
 
 const SUPERVISOR_NODE_WIDTH = 196;
 const SUPERVISOR_NODE_HEIGHT = 76;
@@ -554,6 +555,7 @@ const Flow2DInner: React.FC = () => {
 
   return (
     <div ref={containerRef} className="w-full h-full relative bg-ao-canvas">
+      <RecoveryPanel flow runId={selectedRunId === 'latest' ? runBatches[0]?.runId : selectedRunId} />
       {/* 仅在存在多轮历史任务时展示轻量轮次切换控件 */}
       {runBatches.length > 1 && (
         <div

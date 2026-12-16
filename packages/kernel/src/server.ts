@@ -255,6 +255,7 @@ export async function startKernelServer(options?: {
     getSupervisorMcpConfigPath: () => supervisorMcpConfigPath,
   });
 
+  await orchestrator.reconcileRuns();
   const mcpServer = new AgentOfficeMcpServer(orchestrator);
   if (options?.mcpEntryPath) {
     supervisorMcpConfigPath = mcpServer.ensureSupervisorMcpConfigFile(options.mcpEntryPath);
@@ -611,6 +612,23 @@ export async function startKernelServer(options?: {
   // ==========================================================================
   // 两阶段方案审批门禁 & 线程干预
   // ==========================================================================
+
+  app.get('/api/sessions/:id/recoveries', async c => {
+    const sessionId = c.req.param('id');
+    if (!repo.getSessionById(sessionId)) return errorJson(c, 404, '会话不存在');
+    c.header('Cache-Control', 'no-store');
+    return c.json(await orchestrator.recoveryPreviews(sessionId));
+  });
+
+  app.post('/api/sessions/:id/recoveries/:runId', async c => {
+    const body = await c.req.json().catch(() => null);
+    if (!body) return errorJson(c, 400, '缺少恢复操作');
+    try {
+      return c.json(await orchestrator.confirmRecovery(c.req.param('id'), c.req.param('runId'), body));
+    } catch (error) {
+      return errorJson(c, 409, error instanceof Error ? error.message : '请重新核对现场', 'RECOVERY_CONFLICT');
+    }
+  });
 
   app.post('/api/sessions/:id/plan/approve', async (c) => {
     const sessionId = c.req.param('id');

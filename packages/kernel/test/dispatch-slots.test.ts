@@ -8,7 +8,7 @@ function fixture(ids: string[]) {
   const threads = new Map<string, any>();
   const policy = { workerCliOnly:true, workerConcurrency:3, preferFreeForWorkers:true };
   const repo = {
-    listProviders: () => [], getModelRoutingPolicy: () => policy,
+    getManagedRun: () => null, listProviders: () => [], getModelRoutingPolicy: () => policy,
     getThreadById: (id:string) => threads.get(id),
     updateThread: (id:string, patch:object) => Object.assign(threads.get(id), patch),
   };

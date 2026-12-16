@@ -47,6 +47,7 @@ import {
 } from '@agent-office/shared';
 import { RouteStageBadge, ThinkingLevelBadge } from './ThinkingLevelBadge';
 import { useOfficeStore } from '../store/useOfficeStore';
+import { RecoveryPanel } from './RecoveryPanel';
 import {
   formatBytes,
   formatDuration,
@@ -1471,6 +1472,7 @@ export const GroupChat: React.FC = () => {
   const activeSession = useOfficeStore((s) => s.activeSession);
   const agents = useOfficeStore((s) => s.agents);
   const messages = useOfficeStore((s) => s.messages);
+  const recoveryCount = useOfficeStore((s) => s.recoveries.length + Number(!!s.recoveryError));
   const threads = useOfficeStore((s) => s.threads);
   const skills = useOfficeStore((s) => s.skills);
   const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
@@ -1552,7 +1554,7 @@ export const GroupChat: React.FC = () => {
 
   useEffect(() => {
     timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length]);
+  }, [messages.length, recoveryCount]);
 
   useEffect(() => {
     if (!lastMsgStreaming) return;
@@ -1970,7 +1972,7 @@ export const GroupChat: React.FC = () => {
     });
   };
 
-  const isEmptyState = mainChatMessages.length === 0 && !showSyntheticLatestFeedback;
+  const isEmptyState = mainChatMessages.length === 0 && !showSyntheticLatestFeedback && !recoveryCount;
 
   return (
     <div
@@ -2307,6 +2309,7 @@ export const GroupChat: React.FC = () => {
                   </div>
                 </div>
               )}
+              <RecoveryPanel />
               <div ref={timelineEndRef} />
             </div>
           )}

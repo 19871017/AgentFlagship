@@ -1,6 +1,6 @@
 {
   "name": "@agent-office/desktop",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "AgentFlagship 多 Agent 协同旗舰工作站",
@@ -13,7 +13,10 @@
     "dev": "pnpm run build:code && AGENT_OFFICE_DEV_URL=http://127.0.0.1:5173 electron .",
     "prepare:bundle": "node scripts/prepare-bundle.mjs",
     "package:dir": "pnpm run prepare:bundle && electron-builder --dir",
-    "package:mac": "pnpm run prepare:bundle && electron-builder --mac dmg"
+    "package:mac": "node scripts/package-mac.mjs",
+    "verify:mac": "node scripts/package-mac.mjs --verify",
+    "test:mac-image": "node --test test/mac-image.smoke.mjs",
+    "test": "node --experimental-strip-types --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
@@ -50,7 +53,8 @@
       "target": [
         "dmg"
       ],
-      "identity": null
+      "identity": null,
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
     },
     "win": {
       "icon": "build/icon.png",

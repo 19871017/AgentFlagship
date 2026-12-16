@@ -19,6 +19,8 @@ import type {
   PlanReviseRequest,
   ProjectMemory,
   ProviderConfig,
+  RecoveryPreview,
+  RecoveryRequest,
   RoutingPoolSummary,
   RoutingSimulationReport,
   ScanAgentsResponse,
@@ -180,6 +182,16 @@ export const apiClient = {
       throw new Error('会话详情响应格式异常');
     }
     return detail;
+  },
+
+  listRecoveries(sessionId: string): Promise<RecoveryPreview[]> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries`, { cache: 'no-store' });
+  },
+
+  confirmRecovery(sessionId: string, runId: string, payload: RecoveryRequest): Promise<{ ok: true; duplicate: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/recoveries/${encodeURIComponent(runId)}`, {
+      method: 'POST', body: JSON.stringify(payload),
+    });
   },
 
   /** 更新会话配置（切换皇冠主控、方案确认开关、标题等） */
