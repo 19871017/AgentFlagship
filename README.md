@@ -1,6 +1,8 @@
-# AgentFlagship · v1.6.1 源码
+# AgentFlagship · v1.6.2 源码
 
-[v1.6.1 版本说明](./docs/releases/v1.6.1.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)
+
+[v1.6.2 版本说明](./docs/releases/v1.6.2.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -16,12 +18,12 @@
 
 ## 完整版桌面程序下载
 
-当前源码 v1.6.1；公开安装包仍为 [v1.2.0](https://github.com/19871017/agent-office/releases/tag/v1.2.0)，不含以下会话认证修正。
+当前源码 v1.6.2；公开安装包仍为 [v1.2.0](https://github.com/19871017/agent-office/releases/tag/v1.2.0)，不含 [v1.6.1 的会话认证](./docs/releases/v1.6.1.md)。
 
 - **macOS (Apple Silicon `arm64`) 完整版安装包**：前往 [GitHub 最新稳定版](https://github.com/19871017/agent-office/releases/latest) 下载该版本的 arm64.dmg，双击打开后将 `AgentFlagship.app` 拖入「应用程序（Applications）」文件夹即可使用。
-- **macOS 首次打开提示说明**：当前个人完整版暂未接入 Apple Developer 商业付费公证签名；如首次启动时系统提示“无法验证开发者”或“已损坏”，在终端执行以下命令移除隔离属性后即可正常打开：
+- **macOS 首次打开（未使用 Developer ID 签名，未经 Apple 公证）**：个人自用构建不做付费公证。本地 ad hoc 签名不证明开发者身份。只在确认安装包来自本仓库 Release 且 SHA-256 与该版本公布的校验值一致后，才考虑以下操作；没有可核对的校验值、校验失败或怀疑包已损坏时请停止，改从源码构建。如果只是 macOS 隔离提示，确认信任后可仅移除这个应用的隔离属性，不要关闭系统安全检查：
   ```bash
-  xattr -cr /Applications/AgentFlagship.app
+  xattr -dr com.apple.quarantine /Applications/AgentFlagship.app
   ```
 
 ---
@@ -142,21 +144,23 @@ packages/
 ## 快速开始（源码开发与打包）
 
 ### 环境要求
-- Node.js >= 22（内置 `node:sqlite`）
-- pnpm >= 9
+- Node.js 24.18.0（与 CI 和 .node-version 一致；亦允许 22.13+ 的 22.x）
+- pnpm 12.16.1（根包 packageManager 固定版本）
 - 本机已安装至少一个受支持的 AI CLI（或配置 API 预设）
 
 ### 安装与启动
 
 ```bash
 # 1. 安装依赖
-pnpm install
+pnpm install --frozen-lockfile
 
 # 2. 启动全栈开发环境（Kernel :3001 + UI :5173）
 pnpm dev
 
-# 3. 静态类型检查与生产构建
+# 3. 与 CI 一致的质量检查与生产构建
+pnpm lint
 pnpm typecheck
+pnpm test
 pnpm build
 
 # 4. 调试与打包 macOS Electron 桌面客户端

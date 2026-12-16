@@ -222,7 +222,6 @@ export function resolveAgentQuota(params: {
   }
 
   const cleanLog = combinedLog.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
-  let parsedPercent: number | undefined;
   let parsedTokens: number | undefined;
   let source: AgentQuotaSource = agent?.kind === 'cli' ? 'cli-config' : 'session-budget';
 
@@ -244,7 +243,6 @@ export function resolveAgentQuota(params: {
     if (lastPct !== undefined) {
       const val = Number(lastPct);
       if (Number.isFinite(val)) {
-        parsedPercent = Math.max(0, Math.min(100, Math.round(val * 10) / 10));
         source = 'pty-parsed';
       }
     }

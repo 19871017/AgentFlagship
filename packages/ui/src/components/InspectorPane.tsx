@@ -35,7 +35,7 @@ import {
   type ThreadNode,
 } from '@agent-office/shared';
 import { apiClient } from '../api/client';
-import { type InspectorTab, getPtyBuffer, useOfficeStore } from '../store/useOfficeStore';
+import { getPtyBuffer, useOfficeStore } from '../store/useOfficeStore';
 import {
   SPRING_CONFIG,
   formatDuration,
@@ -979,7 +979,7 @@ export const InspectorPane: React.FC = () => {
   const interveneThread = useOfficeStore((s) => s.interveneThread);
   const setPreviewAttachment = useOfficeStore((s) => s.setPreviewAttachment);
 
-  const [activeTab, setActiveTab] = [inspectorTab, setInspectorTab];
+  const activeTab = inspectorTab;
   const [interveneOpen, setInterveneOpen] = useState(false);
   const [interveneText, setInterveneText] = useState('');
   const [quickInjectText, setQuickInjectText] = useState('');

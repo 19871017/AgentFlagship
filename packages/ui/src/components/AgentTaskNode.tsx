@@ -162,7 +162,7 @@ export const AgentTaskNode: React.FC<NodeProps<AgentTaskFlowNode>> = ({ data }) 
           title="带回原指令，不自动发送"
           onClick={(e) => {
             e.stopPropagation();
-            replanFromRun(thread.runId, thread.title);
+            void replanFromRun(thread.runId, thread.title);
           }}
           className="h-6 w-6 rounded hover:bg-ao-active text-ao-secondary hover:text-ao-primary flex items-center justify-center transition-colors cursor-pointer"
         >

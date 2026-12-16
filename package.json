@@ -1,7 +1,9 @@
 {
   "name": "agent-office",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "private": true,
+  "packageManager": "pnpm@12.16.1",
+  "engines": { "node": "^22.13.0 || >=24", "pnpm": "12.16.1" },
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
@@ -15,11 +17,14 @@
     "verify:version": "node scripts/verify-version.mjs",
     "test": "pnpm verify:version && node --experimental-strip-types --test scripts/history-update.test.mjs && node --test examples/last-seat/seat.test.mjs scripts/bench/protocol.test.mjs && pnpm --filter @agent-office/kernel test && node --test scripts/verify-run-review.mjs scripts/verify-flow-events.mjs scripts/verify-recovery-ui.mjs scripts/verify-desktop-recovery.test.mjs && pnpm verify:app-shell && pnpm --filter @agent-office/desktop test",
     "typecheck": "pnpm -r typecheck",
+    "lint": "eslint \"packages/*/src/**/*.{ts,tsx}\" --max-warnings 0",
     "verify:app-shell": "node --experimental-strip-types scripts/verify-app-shell.mjs",
     "verify:mac": "pnpm --filter @agent-office/desktop verify:mac"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
-    "typescript": "^5.6.3"
+    "eslint": "10.15.0",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "8.74.0"
   }
 }

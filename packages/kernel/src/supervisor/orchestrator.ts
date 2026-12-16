@@ -1,7 +1,7 @@
-import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
+import type { RecoveryPreview } from '@agent-office/shared';
 import type { ManagedRunSnapshot } from '../db/repository.js';
 import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
-import { affectedTasks, alternatives, canResumeWith, explainAdjustment, roleMatches } from './run-adjustment.js';
+import { affectedTasks, alternatives, canResumeWith, roleMatches } from './run-adjustment.js';
 import { previewDispatch, resolveDispatch } from './dispatch-advice.js';
 import { projectInsights } from './project-insights.js';
 import { hasReview } from './delivery.js';
@@ -2926,7 +2926,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       this.deps.repo.getModelRoutingPolicy().cliReviewByWorkspace?.[run.workspaceKey] === true;
   }
 
-  private getBatchReviewModel(batch: RunBatchState, run: ManagedRun, meter?:CallEntry): ReviewRunOptions['callModel'] {
+  private getBatchReviewModel(_batch: RunBatchState, run: ManagedRun, meter?:CallEntry): ReviewRunOptions['callModel'] {
     const supervisor = this.findAgentByIdOrName(run.supervisorId, run.supervisorId);
     if (supervisor?.id !== run.supervisorId) return undefined;
     if (supervisor.kind === 'cli' && supervisor.id === 'claude' && supervisor.installed && supervisor.executablePath) {

@@ -39,7 +39,6 @@ import {
   SUPERVISOR_STREAM_THREAD_ID,
   assessTaskComplexity,
   getThinkingLevelMeta,
-  type AgentInfo,
   type Attachment,
   type ChatMessage,
   type DeliveryVerificationResult,
@@ -1506,7 +1505,6 @@ export const GroupChat: React.FC = () => {
   const recoveryCount = useOfficeStore((s) => s.recoveries.length + s.deliveries.length + Number(!!s.recoveryError));
   const threads = useOfficeStore((s) => s.threads);
   const skills = useOfficeStore((s) => s.skills);
-  const selectedThreadId = useOfficeStore((s) => s.selectedThreadId);
   const pendingMentionInsert = useOfficeStore((s) => s.pendingMentionInsert);
   const thinkingMode = useOfficeStore((s) => s.thinkingMode);
 
@@ -1943,18 +1941,6 @@ export const GroupChat: React.FC = () => {
       void handleUploadFiles(e.dataTransfer.files);
     }
   };
-
-  const threadMap = useMemo(() => {
-    const map = new Map<string, (typeof threads)[number]>();
-    threads.forEach((t) => map.set(t.id, t));
-    return map;
-  }, [threads]);
-
-  const agentMap = useMemo(() => {
-    const map = new Map<string, AgentInfo>();
-    agents.forEach((a) => map.set(a.id, a));
-    return map;
-  }, [agents]);
 
   const runBatches = useMemo(() => groupThreadsIntoRuns(threads), [threads]);
   const latestBatch = runBatches[0] ?? null;

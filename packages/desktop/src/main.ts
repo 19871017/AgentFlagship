@@ -315,6 +315,9 @@ if (!gotLock) {
       dialog.showErrorBox('AgentFlagship 启动失败', `无法启动本地调度内核：\n\n${msg}`);
       app.quit();
     }
+  }).catch(err => {
+    logMain('ERROR', 'BOOT', '桌面初始化异常', err);
+    app.quit();
   });
 
   app.on('activate', () => {
