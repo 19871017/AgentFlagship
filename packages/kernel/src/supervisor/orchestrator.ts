@@ -2,6 +2,8 @@ import type { RecoveryPreview, RecoveryRequest } from '@agent-office/shared';
 import type { ManagedRunSnapshot } from '../db/repository.js';
 import { assertApproved, assertPolicy, verifyLanded, readRecoveryRequest, RunRecovery, type RecoveryInspection } from './run-recovery.js';
 import { affectedTasks, explainAdjustment, roleMatches } from './run-adjustment.js';
+import { previewDispatch, resolveDispatch } from './dispatch-advice.js';
+import { projectInsights } from './project-insights.js';
 import { hasReview } from './delivery.js';
 import type { RunAttempt, RunEvidence } from './run-evidence.js';
 import { tmpdir } from 'node:os';
@@ -2048,6 +2050,19 @@ export class Orchestrator implements SupervisorToolHandlers {
     return { ...message, planPayload: message.planPayload };
   }
 
+  dispatchPreview(sessionId: string, planId: string) {
+    const {repo} = this.deps;
+    const session = repo.getSessionById(sessionId);
+    const {id, planPayload:plan} = this.getPlanCard(sessionId,{planId});
+    if (!session || plan.status !== 'PENDING') throw new Error('方案不再待确认。');
+    const tasks = validateTaskGraph(plan.proposedTasks,{strict:plan.graphVersion === 1});
+    const profile = projectInsights(session.workspacePath,repo.listSessions(),repo.listManagedRuns());
+    const exhausted = this.getActiveExhaustedKeys();
+    return previewDispatch([sessionId,session.workspacePath,id,planId,String(plan.revisionCount),session.supervisorAgentId],
+      tasks,this.getAgents(session.supervisorAgentId).filter(a=>a.id!==session.supervisorAgentId &&
+        !this.executionSlots.isBusy(a.id,a.providerId) && !exhausted.has('cli:'+a.id+':'+a.modelId)),profile.profiles);
+  }
+
   private getPlanOrigin(message: ChatMessage & { planPayload: PlanPayload }): {
     originalGoal: string; attachments: Attachment[]; originMessageId?: string;
   } {
@@ -2094,12 +2109,21 @@ export class Orchestrator implements SupervisorToolHandlers {
     }
     const schema = { strict: msg.planPayload.graphVersion === 1 };
     const originalTasks = validateTaskGraph(msg.planPayload.proposedTasks, schema);
-    const finalTasks = req.editedTasks ? validateTaskGraph(req.editedTasks, schema) : originalTasks;
+    if (req.dispatchSelection !== undefined && (req.editedTasks !== undefined || req.messageId !== msg.id ||
+        req.revisionCount !== msg.planPayload.revisionCount)) throw new Error('请对当前方案单独确认派工选择。');
+    const decisions = req.dispatchSelection === undefined ? undefined :
+      resolveDispatch(this.dispatchPreview(sessionId,req.planId),req.dispatchSelection);
+    const selected = new Map(decisions?.filter(d=>d.member).map(d=>[d.taskId,d.member!]));
+    const finalTasks = req.editedTasks ? validateTaskGraph(req.editedTasks, schema) : originalTasks.map(task => {
+      const member = selected.get(task.id);
+      return member ? {...task,agentId:member,agentName:member} : task;
+    });
     if (msg.planPayload.remainingStages?.length && originalTasks.some(t => !finalTasks.some(f => f.id === t.id))) {
       throw new Error('后续阶段依赖本阶段交付，删除任务前请重新规划。');
     }
     const originalById = new Map(originalTasks.map((task) => [task.id, task]));
     const lockedAgentIds = Object.fromEntries(finalTasks.flatMap((task) => {
+      if (selected.has(task.id)) return [[task.id, task.agentId]];
       const previous = originalById.get(task.id);
       return req.editedTasks && previous && task.agentId !== previous.agentId ? [[task.id, task.agentId]] : [];
     }));
@@ -2108,7 +2132,7 @@ export class Orchestrator implements SupervisorToolHandlers {
       sessionId, supervisorId: msg.senderId, supervisorName: msg.senderName ?? msg.senderId,
       approvalMessageId: msg.id, lockedAgentIds,
       plan: { ...msg.planPayload, runId, originalGoal, attachmentIds: attachments.map(a => a.id),
-        status: 'APPROVED', proposedTasks: finalTasks },
+        status: 'APPROVED', dispatchDecisions:decisions, proposedTasks: finalTasks },
     });
     if (!updatedMsg) return;
     this.emit({ type: 'MESSAGE_UPDATED', message: updatedMsg });

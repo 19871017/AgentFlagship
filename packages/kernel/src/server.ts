@@ -659,6 +659,15 @@ export async function startKernelServer(options?: {
     }
   });
 
+  app.get('/api/sessions/:id/plan/:planId/dispatch-preview', c => {
+    c.header('Cache-Control','no-store');
+    try {
+      return c.json(orchestrator.dispatchPreview(c.req.param('id'),c.req.param('planId')));
+    } catch {
+      return errorJson(c,409,'无法读取待确认方案，请刷新会话。');
+    }
+  });
+
   app.post('/api/sessions/:id/plan/approve', async (c) => {
     const sessionId = c.req.param('id');
     const body = (await c.req.json().catch(() => null)) as PlanApproveRequest | null;

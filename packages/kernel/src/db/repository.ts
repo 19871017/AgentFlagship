@@ -242,6 +242,7 @@ export interface ManagedRunSnapshot extends Partial<RunEvidence> {
   runId?: string; sessionId: string; workspace: string; phase: string; threadIds: string[]; goal: string;
   planId?: string; revisionCount?: number; originMessageId?: string; attachmentIds?: string[];
   tasks?: PlanPayload['proposedTasks']; policy?: ModelRoutingPolicy; disablePrerequisites?: boolean;
+  dispatchDecisions?: PlanPayload['dispatchDecisions'];
   lockedAgentIds?: Record<string, string>;
   candidateBranch?: string; candidatePath?: string; candidateSha?: string; originalSha?: string; summary?: string;
 }
@@ -813,6 +814,7 @@ export class KernelRepository {
           disablePrerequisites: plan.disablePrerequisites, tasks: plan.proposedTasks,
           // Capture planner attempts atomically with approval, not on a later dispatch or continuation.
           calls:plan.planningInfo?.stage===1 ? (plan.planningInfo.attempts ?? []).flatMap(a=>a.usage?[a.usage]:[]) : [],
+          dispatchDecisions:plan.dispatchDecisions,
           lockedAgentIds: input.lockedAgentIds, policy: this.getModelRoutingPolicy(),
         });
       }

@@ -19,6 +19,7 @@ import {
   type ModelRoutingPolicy,
   type ProjectMemory,
   type ProposedTask,
+  type DispatchSelection,
   type ProviderConfig,
   type RoutingPoolSummary,
   type RoutingSimulationReport,
@@ -414,7 +415,7 @@ export interface OfficeStoreState extends RecoverySlice {
   deleteSession: (sessionId: string) => Promise<void>;
   sendMessage: (payload: SendMessageRequest) => Promise<void>;
   uploadAttachment: (file: File) => Promise<Attachment>;
-  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number) => Promise<void>;
+  approvePlan: (planId: string, messageId?: string, editedTasks?: ProposedTask[], revisionCount?: number, dispatchSelection?: DispatchSelection) => Promise<void>;
   revisePlan: (planId: string, feedback: string, messageId?: string) => Promise<void>;
   cancelPlan: (planId: string, messageId?: string, reason?: string) => Promise<void>;
   stopAll: () => Promise<void>;
@@ -943,6 +944,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
       case 'MEMORY_ADDED': {
         const mem = event.memory;
+        if (mem.workspacePath !== state.activeSession?.workspacePath) break;
         const exists = state.memories.some((m) => m.id === mem.id);
         const memories = (
           exists
@@ -1259,12 +1261,12 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
     return res.attachment;
   },
 
-  approvePlan: async (planId, messageId, editedTasks, revisionCount) => {
+  approvePlan: async (planId, messageId, editedTasks, revisionCount, dispatchSelection) => {
     const active = get().activeSession;
     if (!active) return;
     set({ manualThreadLock: false, selectedRunId: 'latest' });
     try {
-      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount });
+      await apiClient.approvePlan(active.id, { planId, messageId, editedTasks, revisionCount, dispatchSelection });
     } catch (err) {
       set({ errorBanner: err instanceof Error ? err.message : '确认方案失败' });
     }
@@ -1436,7 +1438,7 @@ export const useOfficeStore = create<OfficeStoreState>((set, get, store) => ({
 
   upsertMemory: async (payload) => {
     const res = await apiClient.upsertMemory(payload);
-    set({ memories: res.memories });
+    if (get().activeSession?.workspacePath === payload.workspacePath) set({ memories: res.memories });
     return res.memory;
   },
 

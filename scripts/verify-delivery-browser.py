@@ -123,6 +123,52 @@ def verify_insights(page, url, width, empty):
     expect(panel).to_have_count(0)
     print('PASS project insights',width,'empty' if empty else 'match, filter, download, failure and retry',flush=True)
 
+def verify_dispatch(page,url,width):
+    page.locator('[data-testid=rail-settings-button]:visible').first.click()
+    page.get_by_test_id('settings-tab-insights').click()
+    panel=page.get_by_test_id('project-insights')
+    expect(panel.get_by_test_id('decision-totals')).to_contain_text('采纳 0')
+    lesson=panel.get_by_test_id('project-lesson')
+    lesson.locator('summary').click()
+    lesson.get_by_role('textbox').fill('预约接口先验证幂等与并发')
+    lesson.get_by_role('button',name='保存到当前项目').click()
+    expect(lesson).to_contain_text('已保存')
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    card=page.get_by_test_id('dispatch-advice')
+    card.locator('summary').click()
+    expect(card).to_contain_text('建议 codex')
+    expect(card).to_contain_text('一次回传 5/6')
+    expect(card).to_contain_text('样本不足')
+    expect(card).to_contain_text('预约接口先验证幂等与并发')
+    choice=card.get_by_label('任务 api 派工选择')
+    choice.select_option('accept')
+    expect(page.get_by_text('待确认：api → 锁定 codex')).to_be_visible()
+    card.scroll_into_view_if_needed()
+    page.screenshot(path=str(out/f'dispatch-{width}.png'))
+    choice.select_option('decline')
+    expect(page.get_by_text('待确认：api → 不采纳，默认调度')).to_be_visible()
+    choice.select_option('gemini')
+    expect(page.get_by_text('待确认：api → 锁定 gemini')).to_be_visible()
+    expect(page.get_by_text('待锁定 gemini',exact=True)).to_be_visible()
+    page.get_by_role('button',name='清空选择').click()
+    expect(choice).to_have_value('')
+    choice.select_option('accept')
+    assert not page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
+    # Inspect the request without starting a real CLI in this synthetic UI scenario.
+    captured=[]
+    def inspect(route):
+        captured.append(route.request.post_data_json)
+        route.fulfill(status=409,json={'error':'fixture stop'})
+    page.route('**/plan/approve',inspect)
+    with page.expect_response('**/plan/approve'):
+        page.get_by_role('button',name='确认方案，立即派发').click()
+    assert len(captured)==1 and 'editedTasks' not in captured[0]
+    decision=captured[0]['dispatchSelection']
+    assert decision['choices']==[{'taskId':'api','action':'accept','member':'codex'}] and len(decision['stamp'])==64
+    assert not page.request.get(url+'api/bootstrap').json()['activeSession']['threads']
+    print('PASS project history, lesson, accept, decline, override, reset, approval payload',width,flush=True)
+
 def verify(browser, case):
     with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as temp:
         with socket.socket() as sock:
@@ -165,6 +211,7 @@ def verify(browser, case):
                     expect(preview).to_contain_text('可双成员并行')
                     expect(confirm).to_be_enabled()
                     assert page.request.get(url+'api/bootstrap').json()['activeSession']['threads']==[]
+                    verify_dispatch(page,url,width)
                 else:
                     expect(page.get_by_test_id('footer-agents-popover-trigger')).to_contain_text('0 人可用')
                 assert '运行 1/0' not in page.locator('body').inner_text()
@@ -262,6 +309,6 @@ def verify(browser, case):
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
     try:
-        for case in (['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
+        for case in (['ADVICE'] if '--advice-only' in sys.argv else ['INSIGHTS','EMPTY'] if '--bench-only' in sys.argv else cases): verify(browser,case)
     finally:
         browser.close()

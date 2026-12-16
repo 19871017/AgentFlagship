@@ -1,6 +1,6 @@
-# AgentFlagship · v1.5.0-beta.3 候选版
+# AgentFlagship · v1.5.0-beta.4 候选版
 
-[v1.5.0 Beta 3 版本说明](./docs/releases/v1.5.0-beta.3.md) · [调度测试与复现方法](./scripts/bench/README.md)
+[v1.5.0 Beta 4 版本说明](./docs/releases/v1.5.0-beta.4.md) · [调度测试与复现方法](./scripts/bench/README.md)
 
 > [!IMPORTANT]
 > **版权声明与非商业使用限定（Copyright & Non-Commercial Notice）**
@@ -23,6 +23,10 @@
   ```
 
 ---
+
+## v1.5.0-beta.4 · 让项目实绩参与下一次派工
+
+展开待确认方案的 **按项目实绩选人**，查看历史同角色回传与重试记录，再决定采纳、改选或沿用默认调度。指定成员后仍需确认；样本不足不推荐。到「设置 → 运行洞察 → 项目实绩」核对执行人并保存下一轮要参考的经验。[查看规则与操作](./docs/releases/v1.5.0-beta.4.md)
 
 ## v1.5.0-beta.3 · 成员都交卷了，为什么项目还没合入？
 

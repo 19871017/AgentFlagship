@@ -96,11 +96,25 @@ export function projectInsights(workspace: string, sessions: {id:string; workspa
     const previous = latest.get(r.runId);
     if (!previous || (r.revision ?? 0) > (previous.revision ?? 0)) latest.set(r.runId,r);
   }
+  const decisions = {accepted:0, declined:0, changed:0, followed:0, diverged:0, pending:0};
   const excluded = {unfinished:0, incomplete:0, handoff:0};
   const profiles = new Map<string, Omit<ProjectInsights['profiles'][number], 'medianMs'|'timed'> & {times:number[]}>();
   const rows: Observation[] = [];
   const buckets = new Map<string, Observation[]>();
   for (const run of latest.values()) {
+    // Decision counts include unstarted runs. Match the latest actual attempt, never the planned assignee.
+    const seen = new Set<string>();
+    if (Array.isArray(run.dispatchDecisions)) for (const d of run.dispatchDecisions) {
+      if (!d?.taskId || seen.has(d.taskId)) continue;
+      seen.add(d.taskId);
+      if (d.action === 'decline') { decisions.declined++; continue; }
+      if (!d.member || (d.action !== 'accept' && d.action !== 'change')) continue;
+      if (d.action === 'accept') decisions.accepted++; else decisions.changed++;
+      const last = Array.isArray(run.attempts) ? run.attempts.filter(a=>a?.taskId===d.taskId).at(-1) : undefined;
+      if (!last?.agentId || last.invalidated || last.threadId !== run.taskThreads?.[d.taskId]) decisions.pending++;
+      else if (last.agentId === d.member) decisions.followed++;
+      else decisions.diverged++;
+    }
     let item;
     try { item = inspectRun(run); } catch { excluded.incomplete++; continue; } // malformed legacy snapshot
     if (typeof item === 'string') { excluded[item]++; continue; }
@@ -125,7 +139,7 @@ export function projectInsights(workspace: string, sessions: {id:string; workspa
     single:cohort(list.filter(r => r.mode === 'single')), team:cohort(list.filter(r => r.mode === 'team')),
   });
   return {
-    schema:'project-observations-v1', excluded, ...compare(rows),
+    schema:'project-observations-v1', decisions, excluded, ...compare(rows),
     profiles:[...profiles.values()].map(({times,...m}) => ({...m, medianMs:median(times), timed:times.length}))
       .sort((a,b) => b.tasks-a.tasks || a.member.localeCompare(b.member) || a.role.localeCompare(b.role)),
     matched:[...buckets.values()].flatMap(list => {

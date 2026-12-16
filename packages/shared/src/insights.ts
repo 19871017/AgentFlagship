@@ -21,6 +21,7 @@ export interface Cohort {
 export interface ProjectInsights {
   schema: 'project-observations-v1';
   excluded: { unfinished: number; incomplete: number; handoff: number };
+  decisions: { accepted:number; declined:number; changed:number; followed:number; diverged:number; pending:number };
   profiles: MemberProfile[];
   single: Cohort;
   team: Cohort;

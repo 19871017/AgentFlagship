@@ -30,10 +30,10 @@ export function UsageCard({usage:u}:{usage:CallSummary}) {
   </details>;
 }
 
-export function RoutePreview({plan,budget,setBudget}:{plan:PlanPayload;budget:string;setBudget:(v:string)=>void}) {
+export function RoutePreview({plan,budget,setBudget,locks}:{locks:Record<string,string>;plan:PlanPayload;budget:string;setBudget:(v:string)=>void}) {
   const agents=useOfficeStore(s=>s.agents);
   const limit=useOfficeStore(s=>s.routingPolicy.workerConcurrency ?? 3);
-  const advice=advisePlan(plan.proposedTasks,agents,limit,{},budget===''?undefined:Number(budget));
+  const advice=advisePlan(plan.proposedTasks,agents,limit,locks,budget===''?undefined:Number(budget));
   const label={ask:'需人工决定',pair:'可双成员并行',single:'建议单成员'};
   const names=advice.ids.map(id=>agents.find(a=>a.id===id)?.displayName ?? id);
   return <details className="mt-2 px-2.5 py-2 text-xs leading-5 text-ao-secondary rounded-lg border border-ao-hairline space-y-1" data-testid="route-preview">
