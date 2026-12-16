@@ -9,14 +9,14 @@ out=Path(sys.argv[1]).resolve()
 out.mkdir(parents=True,exist_ok=True)
 with sync_playwright() as api:
     browser=api.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking','--enable-unsafe-swiftshader'])
-    for case,label in [('ADVICE','待审批'),('DESK_FAILURE','执行异常'),('CHECK_PERMISSION','待授权验证'),('MISSING_DEPENDENCY','缺少依赖'),
+    for case,label in [('TARGET_CHANGED','待合入'),('ADVICE','待审批'),('DESK_FAILURE','执行异常'),('CHECK_PERMISSION','待授权验证'),('MISSING_DEPENDENCY','缺少依赖'),
                        ('AWAITING_MERGE','待合入'),('INCOMPLETE_DIFF','差异不完整'),('MERGED','已合入')]:
         with tempfile.TemporaryDirectory(prefix='af-browser-',dir='/tmp') as tmp:
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
             url=f'http://127.0.0.1:{port}/'
             proc=subprocess.Popen([shutil.which('node'),'--import','./packages/kernel/node_modules/tsx/dist/loader.mjs',
-                'scripts/delivery-fixture.mts',str(port),case],cwd=root,stdout=subprocess.PIPE,text=True,
+                'scripts/delivery-fixture.mts',str(port),'AWAITING_MERGE' if case=='TARGET_CHANGED' else case],cwd=root,stdout=subprocess.PIPE,text=True,
                 env=dict(HOME=tmp,TMPDIR=tmp,LANG='en_US.UTF-8',PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1'))
             page=browser.new_page(viewport={'width':1440,'height':960},locale='zh-CN')
             page.set_default_timeout(12000)
@@ -55,8 +55,25 @@ with sync_playwright() as api:
                     target=inbox.locator('[data-desk-target=receipt]')
                     expect(target).to_have_count(1)
                     expect(target).to_contain_text(label)
+                    if case=='TARGET_CHANGED':
+                        # Advance the actual checkout while the office is already open. No kernel event or page reload.
+                        repo=Path(tmp)/'last-seat'
+                        def git(*args):
+                            return subprocess.check_output(['git',*args],cwd=repo,env=dict(HOME=tmp,PATH='/usr/bin:/bin',GIT_CONFIG_NOSYSTEM='1'),text=True).strip()
+                        base=git('rev-parse','HEAD')
+                        (repo/'advance.txt').write_text('human update')
+                        git('add','advance.txt'); git('commit','-qm','advance target while looking at the desk')
+                        advanced=git('rev-parse','HEAD'); assert advanced!=base
+                        print('3D TARGET_CHANGED',base,advanced,flush=True)
                     (target if case in ('INCOMPLETE_DIFF','AWAITING_MERGE') else tag).click()
                     expect(page.locator('[data-delivery-run="run_plan_demo"]:focus')).to_have_attribute('data-reason',case)
+                    if case=='TARGET_CHANGED':
+                        card=page.locator('[data-delivery-run="run_plan_demo"]:focus')
+                        expect(card).to_contain_text('目标已变或无法核对')
+                        expect(card).not_to_contain_text('验收通过，待合入')
+                        expect(card.get_by_text('只核对目标',exact=True)).to_have_count(0)
+                        assert git('rev-parse','HEAD')==advanced and (repo/'notes.txt').read_text()=='draft'
+                        page.screenshot(path=str(out/'after-target-change.png'))
                     if case=='MISSING_DEPENDENCY':
                         # Navigating to the receipt closes the dock. Reopen before severing the real socket.
                         page.get_by_test_id('view-tab-3d').click()

@@ -43,3 +43,17 @@ test('README 必须同时指向固定版本 DMG 和 SHA256SUMS', () => {
   assert.throws(() => checkLinks(text,'1.6.4'));
   assert.throws(() => checkLinks(text.replace('SHA256SUMS','other'),'1.6.3'));
 });
+
+test('hold: current source is not a downloadable release; draft and publish stay blocked', async () => {
+  const { releaseTarget } = await import('./verify-version.mjs');
+  assert.equal(typeof releaseTarget,'function');
+  assert.equal(releaseTarget('2.0.0','check'),'1.9.0');
+  assert.equal(releaseTarget('2.0.0','audit'),'1.9.0');
+  for (const mode of ['draft','publish']) assert.throws(()=>releaseTarget('2.0.0',mode), /暂停发布/);
+  assert.equal(releaseTarget('1.9.0','check'),'1.9.0');
+});
+
+test('readme: reject a stale or unreleased direct link even alongside a matching pair', () => {
+  const pair = Object.keys(hashes).map(n => '[asset](https://github.com/19871017/agent-office/releases/download/'+tag+'/'+n+')').join(' ');
+  assert.throws(()=>checkLinks(pair+' '+pair.replaceAll('1.6.3','2.0.0'),'1.6.3'));
+});

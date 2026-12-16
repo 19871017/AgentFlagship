@@ -1,6 +1,8 @@
 # 发布清单：正式版从 v1.6.3 起
 
-> v2.0.0 是最后一次上游发布。以下为历史流程记录，不再向原仓库推送、打标签或发布。
+> **v2.0.0 暂停发布。** 目前可下载的是 v1.9.0。源码包版本为 2.0.0，不能当成已发布版本。未完成 Muse 的 R1–R10 真实演练、逐题举证、失败修复复跑及独立复核前，不创建 v2.0.0 标签、草稿或 Release。
+>
+> 暂停期间，版本检查区分候选源码与正式下载，仓库发布脚本拒绝 draft 和 publish。这不是远端仓库保护规则。收到复核结论并确认允许发布后，须通过单独的变更移除暂停条件、更新双语下载与说明并重跑下列检查；旧包、旧 SHA 的 CI 不能复用。v2.0.0 正式发布后停止公开迭代。
 
 - [ ] 在干净分支同步根包、desktop、kernel、shared、ui 的版本，更新 README.md、README.en.md 的标题、版本说明链接、校验示例和下载直链、CHANGELOG 和 docs/releases 下的版本说明。运行 `pnpm install --frozen-lockfile`，依次执行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。核对版本说明和 MIT / 第三方声明。
 - [ ] Apple Silicon 真机上执行 `pnpm --filter @agent-office/desktop test:mac-image`。隔离验证 Electron 启动与刷新、浏览器断线恢复；自有凭据的真实 CLI 仅在本地合成项目运行，不把用户数据放入 CI。

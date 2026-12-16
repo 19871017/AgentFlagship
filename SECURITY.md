@@ -1,6 +1,6 @@
 # 安全报告 · Security policy
 
-[v2.0.0](https://github.com/19871017/agent-office/releases/latest) 后停止公开维护，不再安排上游修复。请勿在公开 Issue、PR 或截图中披露敏感细节。
+[v2.0.0](./docs/releases/v2.0.0.md) 正式发布后停止公开维护，不再安排上游修复。请勿在公开 Issue、PR 或截图中披露敏感细节。
 
 1. 在仓库的 [Security 页面](https://github.com/19871017/agent-office/security) 查看是否有 **Report a vulnerability**。若有，请通过该私密入口提交。
 2. 如果入口不可用，请在 [Issues](https://github.com/19871017/agent-office/issues/new) 只发送标题「请求安全报告私密渠道」并提及 @19871017，等待维护者提供私密渠道。不要附带问题详情、日志、截图或联系方式。

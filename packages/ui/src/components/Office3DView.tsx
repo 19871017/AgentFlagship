@@ -115,9 +115,20 @@ function mapSupervisorToMagpieStatus(planStatus: PlanStatus): MagpieSceneAgent['
 }
 
 // Navigation only: never acknowledge, grant permission, merge or retry here.
-function openDeskAction(action: DeskAction) {
-  const state = useOfficeStore.getState();
+async function openDeskAction(action: DeskAction) {
+  let state = useOfficeStore.getState();
   if (state.activeSession?.id !== action.sessionId || state.wsStatus !== 'connected') return;
+  if (action.type === 'receipt') {
+    // External Git commits do not emit a kernel event or change the stored run revision.
+    // Read the live projection before leaving the desk, never the old green receipt.
+    if (state.recoveryPending) return;
+    const { activeSession, viewMode } = state;
+    await state.refreshRecoveries();
+    state = useOfficeStore.getState();
+    if (state.activeSession?.id !== action.sessionId || state.activeSession.workspacePath !== activeSession.workspacePath ||
+        state.wsStatus !== 'connected' || !state.stageFloatOpen || state.viewMode !== viewMode ||
+        state.recoveryLoading || state.recoveryPending || state.recoveryError) return;
+  }
   const live = deskSignals(action.sessionId, state.messages, state.threads, state.deliveries, true);
   const target = live.actions.find(a => a.key === action.key);
   if (!target) return;
@@ -480,7 +491,7 @@ const Office3DInner: React.FC = () => {
     (key: string) => {
       const meta = metaByKeyRef.current.get(key);
       if (!meta || useOfficeStore.getState().wsStatus !== 'connected') return;
-      if (meta.action) return openDeskAction(meta.action);
+      if (meta.action) return void openDeskAction(meta.action);
       sceneRef.current?.setSelected(key);
       if (meta.threadId) {
         selectThread(meta.threadId, true, true);
@@ -904,7 +915,7 @@ const Office3DInner: React.FC = () => {
           {signals.actions.map(a => (
             <button key={a.key} type="button" data-desk-target={a.type} title={a.detail}
               className="shrink-0 flex items-center gap-1.5 rounded-md px-2 py-1 border border-ao-hairline bg-ao-surface hover:bg-ao-active"
-              onClick={() => openDeskAction(a)}>
+              onClick={() => void openDeskAction(a)}>
               <strong className="text-amber-700 dark:text-amber-300">{a.label}</strong>
               <span className="truncate max-w-[140px]">{a.detail}</span> ↗
             </button>

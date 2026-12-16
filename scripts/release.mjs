@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verifyVersion } from './verify-version.mjs';
+import { releaseTarget, verifyVersion } from './verify-version.mjs';
 
 const repo = '19871017/agent-office';
 const root = resolve(import.meta.dirname, '..');
@@ -18,9 +18,9 @@ const fileName = v => 'AgentFlagship-' + v + '-arm64.dmg';
 
 export function checkLinks(text, version) {
   const prefix = 'https://github.com/' + repo + '/releases/download/v' + version + '/';
-  for (const file of [fileName(version), 'SHA256SUMS']) {
-    assert.ok(text.includes('](' + prefix + file + ')'), 'README 下载链接不匹配：' + file);
-  }
+  const links = Array.from(text.matchAll(/\]\((https:\/\/github\.com\/19871017\/agent-office\/releases\/download\/[^)]+)\)/g), m => m[1]);
+  const expected = [prefix + fileName(version), prefix + 'SHA256SUMS'];
+  assert.deepEqual([...new Set(links)].sort(), expected.sort(), 'README 下载链接与正式版不一致');
 }
 
 export function checkAssets(data, tag, draft, hashes) {
@@ -57,13 +57,15 @@ export function checkPairs(tags, releases) {
 async function main(mode) {
   const {version, channel} = verifyVersion(root);
   assert.equal(channel, 'stable');
+  const published = releaseTarget(version, mode);
   const tag = 'v' + version;
   const file = fileName(version);
   for (const name of ['README.md', 'README.en.md']) {
     const text = readFileSync(join(root, name), 'utf8');
-    assert.ok(text.startsWith('# AgentFlagship · v' + version + ' '), name + ' 标题版本不一致');
+    assert.ok(text.startsWith('# AgentFlagship · v' + published + ' '), name + ' 标题版本不一致');
     assert.ok(text.includes('](./docs/releases/' + tag + '.md)'), name + ' 版本说明不一致');
-    checkLinks(text, version);
+    assert.ok(text.includes('](./docs/releases/v' + published + '.md)'), name + ' 缺少正式版说明');
+    checkLinks(text, published);
   }
   if (mode === 'check') return;
   if (mode === 'audit') {
