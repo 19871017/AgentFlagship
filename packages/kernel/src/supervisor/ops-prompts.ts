@@ -21,7 +21,8 @@ type Port = Pick<OrchestrationPorts,
   'emit' |
   'lastThreadLogPersistAt' |
   'listPrerequisiteSkills' |
-  'runBatches'
+  'runBatches' |
+  'threadRunIdMap'
 >;
 
 export async function buildWorkerPromptWithRepoMap(this: Port,
@@ -174,6 +175,17 @@ export function buildWorkerPromptParts(this: Port,
     .filter(Boolean)
     .join('\n\n');
 
+  // A local validation retry is not a new project milestone. Only an integrated
+  // predecessor can make this a revision of an earlier candidate.
+  const managed = this.runBatches.get(this.threadRunIdMap.get(thread.id) ?? '')?.managed;
+  const task = managed?.tasks.find(t => managed.threads.get(t.id) === thread.id);
+  const writing = task?.writeScope?.length && (task.role === 'implement' || task.role === 'docs');
+  const revision = writing && managed?.evidence.attempts.some(a => a.taskId === task.id && a.after && a.receipt === 'PASSED');
+  const resubmitting = writing && !revision && !!thread.reworkReason;
+  const mode = revision ? '候选修订：依据变更要求处理已交付的版本。'
+    : resubmitting ? '本阶段补交：上次交付未成立，继续完成原阶段，不切换版本。'
+    : '当前阶段首次交付：按执行规范完成本阶段内容，后续里程碑不是本次任务。';
+
   // 动态后缀（按单次任务/返工轮次变化）
   const dynamicSuffix = [
     thinkingHint,
@@ -182,12 +194,13 @@ export function buildWorkerPromptParts(this: Port,
     taskContextBlock,
     `任务标题: ${thread.title}`,
     thread.targetFiles.length > 0 ? `目标文件: ${thread.targetFiles.join(', ')}` : '',
-    thread.reworkReason ? `上次返工纠偏要求: ${thread.reworkReason}` : '',
+    thread.reworkReason ? (resubmitting ? '本阶段缺项：' : '上次返工纠偏要求: ') + thread.reworkReason : '',
     thread.reworkReason && thread.receipt ? `[上轮回执，仅作证据] ${JSON.stringify({
       summary: thread.receipt.summary.slice(0, 500), checks: thread.receipt.testOutput?.slice(-1000),
     })}` : '',
     `执行规范:\n${thread.executionSpec}`,
     cliAttachments,
+    writing ? '[本次执行] '+mode+' 现在就使用文件编辑工具在当前工作树内完成修改，先写入并回读目标文件再回复。若执行规范明确分阶段，先交当前阶段的可检查产物，不要因最终验收标准不同而等候或跳步。无法执行则具体说明阻塞。' : '',
   ]
     .filter(Boolean)
     .join('\n\n');

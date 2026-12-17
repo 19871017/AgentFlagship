@@ -638,3 +638,24 @@ test('自愈边界：不得把类型检查缺依赖当成可重写的实现问�
     {taskId:'api',receipt:'PASSED',after:'abc',files:['api.ts']} as any],[task('api',['api.ts'])],'/work');
   assert.deepEqual(reasons,[]);
 });
+
+test('派工阶段：漏写后仍交当前阶段，已交付的复核修订才更新候选', async t=>{
+  const f=fixture(t);const prompts:string[]=[];let reviews=0;
+  Object.assign((f.orchestrator as any).deps,{uploadManager:{formatAttachmentsForCli:()=>''}});
+  Object.assign(f.orchestrator,{buildSessionMemoryBlock:()=>''});
+  f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']}});
+  Object.assign(f.orchestrator,{
+    executeCliWorker:async(rt:{assistantOutput:string},_:AgentInfo,th:any,dir:string)=>{
+      const prompt=(f.orchestrator as any).buildWorkerPromptParts(th,'low','','','');prompts.push(prompt.prompt);
+      rt.assistantOutput='已经核对本阶段要求并给出交付说明。';
+      if(prompts.length>1) writeFileSync(path.join(dir,'api.txt'),'rev '+prompts.length);return 0;
+    },
+    getBatchReviewModel:()=>async({prompt}:{prompt:string})=>JSON.stringify({verdict:++reviews===1?'NEEDS_REWORK':'PASS',candidateSha:JSON.parse(prompt).candidateSha,reasons:[{message:'需要修订',taskIds:['api'],criterionIds:['api:1'],evidenceIds:['diff','check:test']}]})
+  });
+  const p=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'完成最终版',proposedTasks:[task('api')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:p.planId});await f.report();
+  assert.equal(prompts.length,3);
+  assert.match(prompts[0],/当前阶段首次交付/);assert.match(prompts[0],/先写入.*再回复/);
+  assert.match(prompts[1],/本阶段补交/);assert.match(prompts[1],/api.txt 未落盘/);
+  assert.doesNotMatch(prompts[1],/上次返工纠偏要求/);assert.match(prompts[2],/候选修订/);assert.match(prompts[2],/需要修订/);
+});
