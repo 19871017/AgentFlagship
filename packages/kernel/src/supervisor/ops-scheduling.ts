@@ -272,6 +272,9 @@ export function pumpManagedRun(this: Port, batch: RunBatchState, run: ManagedRun
         ...(task.acceptanceCriteria?.length ? task.acceptanceCriteria : [task.title]).map((criterion, index) => `验收 ${id}:${index + 1}：${criterion}`),
         '请逐项回传验收结果、相关文件、实际执行的检查及其输出，注明未验证项与阻塞原因。',
         task.executionSpec,
+        task.writeScope?.length && (task.role === 'implement' || task.role === 'docs')
+          ? '[交付前核对] 本次是文件交付，不是方案咨询。请在当前工作树内按本阶段要求实际写入，仅改授权范围；回复前回读文件，核对实际改动、语法及换行，不能用回复中的代码块代替文件。未写入或无法核对时，明确说明阻塞，不要声称完成。'
+          : '',
       ].filter(Boolean).join('\n');
       const thread = this.deps.repo.updateThread(tid, {
         agentId: agent.id, agentName: agent.displayName, executionSpec: contract, status: 'DISPATCHING', progress: 5,

@@ -80,3 +80,20 @@ for (const size of [1,8]) test(`三个会话两个工作区各调度 12 项，�
   }
   assert.equal(peak,Math.min(size,6)); assert.equal(new Set(f.starts).size,36); assert.equal(f.starts.length,36);
 });
+
+test('执行单末尾要求在当前工作树回读交付，明确只读的任务不能要求写入', async () => {
+  const f = fixture(['dev', 'qa']);
+  f.enqueue('proof', 'repo', 2);
+  await tick();
+  const spec = f.threads.get('proof-0').executionSpec;
+  assert.ok(spec.indexOf('work') >= 0 && spec.indexOf('[交付前核对]') > spec.indexOf('work'));
+  assert.match(spec, /当前工作树.*回读.*实际改动/);
+  assert.match(spec, /未写入.*阻塞/);
+  f.active.get('proof-0')!();
+  await tick();
+  const readOnly = f.threads.get('proof-1').executionSpec;
+  assert.match(readOnly, /只读，不修改文件/);
+  assert.doesNotMatch(readOnly, /交付前核对/);
+  f.active.get('proof-1')!();
+  await tick();
+});
