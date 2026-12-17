@@ -40,7 +40,7 @@ test('一标签一公开 Release，草稿不算', () => {
 });
 
 test('README 必须同时指向固定版本 DMG 和 SHA256SUMS', () => {
-  const text = Object.keys(hashes).map(n => '[asset](https://github.com/19871017/agent-office/releases/download/'+tag+'/'+n+')').join(' ');
+  const text = Object.keys(hashes).map(n => '[asset](https://github.com/19871017/AgentFlagship/releases/download/'+tag+'/'+n+')').join(' ');
   checkLinks(text,'1.6.3');
   assert.throws(() => checkLinks(text,'1.6.4'));
   assert.throws(() => checkLinks(text.replace('SHA256SUMS','other'),'1.6.3'));
@@ -58,6 +58,6 @@ test('v2.0.0: final release notes use the same assets as the stable packages', (
 });
 
 test('readme: reject a stale or unreleased direct link even alongside a matching pair', () => {
-  const pair = Object.keys(hashes).map(n => '[asset](https://github.com/19871017/agent-office/releases/download/'+tag+'/'+n+')').join(' ');
+  const pair = Object.keys(hashes).map(n => '[asset](https://github.com/19871017/AgentFlagship/releases/download/'+tag+'/'+n+')').join(' ');
   assert.throws(()=>checkLinks(pair+' '+pair.replaceAll('1.6.3','2.0.0'),'1.6.3'));
 });

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyVersion } from './verify-version.mjs';
 
-const repo = '19871017/agent-office';
+const repo = '19871017/AgentFlagship';
 const root = resolve(import.meta.dirname, '..');
 const run = (tool, ...args) => execFileSync(tool, args, { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim();
 const git = (...args) => run('git', ...args);
@@ -18,7 +18,7 @@ const fileName = v => 'AgentFlagship-' + v + '-arm64.dmg';
 
 export function checkLinks(text, version) {
   const prefix = 'https://github.com/' + repo + '/releases/download/v' + version + '/';
-  const links = Array.from(text.matchAll(/\]\((https:\/\/github\.com\/19871017\/agent-office\/releases\/download\/[^)]+)\)/g), m => m[1]);
+  const links = Array.from(text.matchAll(/\]\((https:\/\/github\.com\/19871017\/AgentFlagship\/releases\/download\/[^)]+)\)/g), m => m[1]);
   const expected = [prefix + fileName(version), prefix + 'SHA256SUMS'];
   assert.deepEqual([...new Set(links)].sort(), expected.sort(), 'README 下载链接与正式版不一致');
 }

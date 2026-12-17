@@ -2,9 +2,9 @@
 
 **Resume work without starting over.** Track the commit a worker delivered, inspect the checks that ran and decide whether to merge. Switch projects without stopping the work in progress.
 
-[Download AgentFlagship-2.0.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v2.0.0/AgentFlagship-2.0.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v2.0.0/SHA256SUMS) · [Release notes](./docs/releases/v2.0.0.md) · [简体中文](./README.md) · [MIT](./LICENSE)
+[Download AgentFlagship-2.0.0-arm64.dmg](https://github.com/19871017/AgentFlagship/releases/download/v2.0.0/AgentFlagship-2.0.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/AgentFlagship/releases/download/v2.0.0/SHA256SUMS) · [Release notes](./docs/releases/v2.0.0.md) · [简体中文](./README.md) · [MIT](./LICENSE)
 
-[![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS on Apple Silicon only. Ad hoc signed, not Developer ID signed or notarized.
+[![CI](https://github.com/19871017/AgentFlagship/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/AgentFlagship/actions/workflows/ci.yml)　macOS on Apple Silicon only. Ad hoc signed, not Developer ID signed or notarized.
 
 **v2.0.0 is the final open-source release.** The source, installers and release history remain available on GitHub. Future work is for the maintainer’s local use only. No further public releases or fixes are planned. The existing MIT license remains in effect.
 
