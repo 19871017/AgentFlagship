@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseTarget, verifyVersion } from './verify-version.mjs';
+import { verifyVersion } from './verify-version.mjs';
 
 const repo = '19871017/agent-office';
 const root = resolve(import.meta.dirname, '..');
@@ -57,15 +57,13 @@ export function checkPairs(tags, releases) {
 async function main(mode) {
   const {version, channel} = verifyVersion(root);
   assert.equal(channel, 'stable');
-  const published = releaseTarget(version, mode);
   const tag = 'v' + version;
   const file = fileName(version);
   for (const name of ['README.md', 'README.en.md']) {
     const text = readFileSync(join(root, name), 'utf8');
-    assert.ok(text.startsWith('# AgentFlagship · v' + published + ' '), name + ' 标题版本不一致');
+    assert.ok(text.startsWith('# AgentFlagship · v' + version + ' '), name + ' 标题版本不一致');
     assert.ok(text.includes('](./docs/releases/' + tag + '.md)'), name + ' 版本说明不一致');
-    assert.ok(text.includes('](./docs/releases/v' + published + '.md)'), name + ' 缺少正式版说明');
-    checkLinks(text, published);
+    checkLinks(text, version);
   }
   if (mode === 'check') return;
   if (mode === 'audit') {

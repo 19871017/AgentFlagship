@@ -1,20 +1,20 @@
-# AgentFlagship · v1.9.0 desktop
+# AgentFlagship · v2.0.0 desktop
 
 **Resume work without starting over.** Track the commit a worker delivered, inspect the checks that ran and decide whether to merge. Switch projects without stopping the work in progress.
 
-[Download AgentFlagship-1.9.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v1.9.0/AgentFlagship-1.9.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v1.9.0/SHA256SUMS) · [Release notes](./docs/releases/v1.9.0.md) · [简体中文](./README.md) · [MIT](./LICENSE)
+[Download AgentFlagship-2.0.0-arm64.dmg](https://github.com/19871017/agent-office/releases/download/v2.0.0/AgentFlagship-2.0.0-arm64.dmg) · [SHA256SUMS](https://github.com/19871017/agent-office/releases/download/v2.0.0/SHA256SUMS) · [Release notes](./docs/releases/v2.0.0.md) · [简体中文](./README.md) · [MIT](./LICENSE)
 
 [![CI](https://github.com/19871017/agent-office/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/19871017/agent-office/actions/workflows/ci.yml)　macOS on Apple Silicon only. Ad hoc signed, not Developer ID signed or notarized.
 
-**v2.0.0 is not yet released.** The links above are for v1.9.0. The [v2.0.0 source candidate](./docs/releases/v2.0.0.md) is planned as the final open-source release. After publication, development will continue for the maintainer’s local use only. No further public releases or fixes are planned. The existing MIT license remains in effect.
+**v2.0.0 is the final open-source release.** The source, installers and release history remain available on GitHub. Future work is for the maintainer’s local use only. No further public releases or fixes are planned. The existing MIT license remains in effect.
 
-### In the v2.0.0 source candidate: from a desk to a decision
+### v2.0.0: from a desk to a decision
 
 Click a supervisor to review a pending plan, a failed worker to inspect its terminal, or a blocked batch to read the receipt. Opening a receipt rechecks the target branch. If it moved while the office was open, the old verdict no longer applies. The action bar works even for off-screen desks. Navigation never approves, grants access or merges. Disconnected desks are read-only snapshots.
 
 ![A generated project waiting for permission to check a returned change](./docs/media/desk-v2.png)
 
-**Release path:** 1.6.6 recovery evidence → 1.7 project tabs → 1.8 team templates → 1.9 project permissions → 2.0 candidate: actionable 3D desks and the planned end of public releases. [Candidate self-test: scope and limits](./docs/selftest/v2.0.0.md#english) · [Results](./docs/selftest/v2.0.0.json)
+**Release path:** 1.6.6 recovery evidence → 1.7 project tabs → 1.8 team templates → 1.9 project permissions → 2.0 actionable 3D desks and the end of public releases. [Offline self-test: scope and limits](./docs/selftest/v2.0.0.md#english) · [Results](./docs/selftest/v2.0.0.json)
 
 [Skill / MCP](./docs/plugins.md#english) · Existing files do not grant access. Enable only the required capabilities per project, then inspect the receipts.
 
@@ -46,7 +46,7 @@ The default concurrency is three workers (configurable from one to six), with up
 
 ## Install or upgrade
 
-Download both files above to the same folder. Run `shasum -a 256 -c SHA256SUMS`. Stop unless it reports `AgentFlagship-1.9.0-arm64.dmg: OK`. Quit the previous app and back up `~/.agenthub/` before replacing the app in Applications. Restore a matching backup for a downgrade.
+Download both files above to the same folder. Run `shasum -a 256 -c SHA256SUMS`. Stop unless it reports `AgentFlagship-2.0.0-arm64.dmg: OK`. Quit the previous app and back up `~/.agenthub/` before replacing the app in Applications. Restore a matching backup for a downgrade.
 
 This personal build is not notarized. Ad hoc signing and hashes do not prove publisher identity. Only if you trust the source and have verified the download, and the sole remaining issue is a quarantine warning, remove the attribute on this app alone:
 

@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
+import {verifyVersion} from './verify-version.mjs';
 import assert from 'node:assert/strict';
 import {checkAssets, checkRefs, checkCI, checkPairs, checkLinks} from './release.mjs';
 
@@ -44,13 +46,15 @@ test('README 必须同时指向固定版本 DMG 和 SHA256SUMS', () => {
   assert.throws(() => checkLinks(text.replace('SHA256SUMS','other'),'1.6.3'));
 });
 
-test('hold: current source is not a downloadable release; draft and publish stay blocked', async () => {
-  const { releaseTarget } = await import('./verify-version.mjs');
-  assert.equal(typeof releaseTarget,'function');
-  assert.equal(releaseTarget('2.0.0','check'),'1.9.0');
-  assert.equal(releaseTarget('2.0.0','audit'),'1.9.0');
-  for (const mode of ['draft','publish']) assert.throws(()=>releaseTarget('2.0.0',mode), /暂停发布/);
-  assert.equal(releaseTarget('1.9.0','check'),'1.9.0');
+test('v2.0.0: final release notes use the same assets as the stable packages', () => {
+  const { version, channel } = verifyVersion();
+  assert.equal(version, '2.0.0');
+  assert.equal(channel, 'stable');
+  const notes = readFileSync(new URL('../docs/releases/v' + version + '.md', import.meta.url), 'utf8');
+  checkLinks(notes, version);
+  assert.doesNotMatch(notes, /暂停发布|尚未发布|not yet released|release candidate/i);
+  assert.match(notes, /最终开源版/);
+  assert.match(notes, /final open-source release/i);
 });
 
 test('readme: reject a stale or unreleased direct link even alongside a matching pair', () => {

@@ -2,11 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, statSync } from 'node:fs';
 import { checkLinks } from './release.mjs';
-import { releaseTarget } from './verify-version.mjs';
 
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, root), 'utf8');
-const version = releaseTarget(JSON.parse(read('package.json')).version);
+const version = JSON.parse(read('package.json')).version;
 for (const name of ['README.md', 'README.en.md']) {
   test(name + ': versioned downloads, media and install guidance', () => {
     const text = read(name);
@@ -32,16 +31,16 @@ test('README media are real local assets, not LFS placeholders', () => {
   assert.ok(png.readUInt32BE(16) >= 1000);
 });
 
-test('held source: bilingual README separates current downloads, candidate features and the final maintenance policy', () => {
-  for (const [name, status, last, local] of [
-    ['README.md','尚未发布','最终开源版','本地自用'],
-    ['README.en.md','not yet released','final open-source release','local use only'],
+test('final release: both READMEs link the current build and state the maintenance policy', () => {
+  for (const [name, last, local] of [
+    ['README.md', '最终开源版', '本地自用'],
+    ['README.en.md', 'final open-source release', 'local use only'],
   ]) {
     const text = read(name);
-    assert.match(text,/^# AgentFlagship · v1\.9\.0 /);
-    for (const phrase of ['v2.0.0', status, last, local, './docs/releases/v1.9.0.md', './docs/releases/v2.0.0.md', './docs/media/desk-v2.png']) {
-      assert.ok(text.toLowerCase().includes(phrase.toLowerCase()), name+' missing '+phrase);
+    assert.ok(text.startsWith('# AgentFlagship · v' + version + ' '));
+    for (const phrase of [last, local, './docs/releases/v' + version + '.md', './docs/media/desk-v2.png']) {
+      assert.ok(text.toLowerCase().includes(phrase.toLowerCase()), name + ' missing ' + phrase);
     }
-    assert.ok(!text.includes('/releases/download/v2.0.0/'));
+    assert.doesNotMatch(text, /尚未发布|not yet released|source candidate|候选源码|releases\/v1\.9\.0\.md/i);
   }
 });
