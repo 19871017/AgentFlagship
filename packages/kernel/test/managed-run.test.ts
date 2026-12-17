@@ -520,3 +520,121 @@ test('AF15 scheduler · worker exception blocks dependants but independent outpu
   assert.equal(git(f.root,'show',run.candidateSha+':docs.txt'),'kept');
   assert.equal(git(f.root,'rev-parse','HEAD'),run.originalSha);
 });
+
+// Real Git and SQLite, controlled workers. A failed file must never reach the reviewer.
+for (const fault of ['missing','blank','syntax','json','stale','other'] as const) {
+  test('自愈：回读拒绝 '+fault+'，同任务改好后才进入候选',async t=>{
+    const f=fixture(t);
+    const file=fault==='json'?'entry.json':'entry.cjs';
+    if(fault==='stale') {
+      writeFileSync(path.join(f.root,file),'module.exports=0;');
+      git(f.root,'add',file); git(f.root,'commit','-m','old file');
+    }
+    const api=task('mod',[file,'note.txt']);
+    let calls=0; const hints:string[]=[];
+    Object.assign(f.orchestrator,{executeCliWorker:async (rt:{assistantOutput:string},_:AgentInfo,th:{reworkReason?:string},dir:string)=>{
+      calls++; hints.push(th.reworkReason || '');
+      rt.assistantOutput='我已经写好了所有文件，请核对本次交付。';
+      if(fault!=='other'||calls>1) writeFileSync(path.join(dir,'note.txt'),'report');
+      if(calls>1) writeFileSync(path.join(dir,file),fault==='json'?'{"v":1}':'module.exports=1;');
+      else if(fault==='syntax') writeFileSync(path.join(dir,file),'module.exports=1;\\n');
+      else if(fault==='blank') writeFileSync(path.join(dir,file),' \n');
+      else if(fault==='json') writeFileSync(path.join(dir,file),'{"v":');
+      else if(fault==='other') writeFileSync(path.join(dir,file),'module.exports=1;');
+      return 0;
+    }});
+    const p=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'交付两份文件',proposedTasks:[api]});
+    await f.orchestrator.approvePlan(f.session.id,{planId:p.planId}); await f.report();
+    const r=f.repo.getManagedRun('run_'+p.planId)!;
+    assert.equal(calls,2);assert.deepEqual(r.attempts!.map(x=>x.receipt),['NEEDS_REWORK','PASSED']);
+    assert.equal(r.attempts![0].after,undefined);assert.ok(hints[1].includes(fault==='other'?'note.txt':file));
+    if(fault==='syntax')assert.match(hints[1],/entry\.cjs:1:\d+/);
+    assert.equal(git(f.root,'show',r.candidateSha+':'+file),fault==='json'?'{"v":1}':'module.exports=1;');
+    assert.equal(git(f.root,'status','--porcelain'),'');
+  });
+}
+
+for (const recover of [true,false]) test('自愈预算：'+(recover?'第五次可成功':'连续失败六次停机'),async t=>{
+  const f=fixture(t);let count=0;
+  Object.assign(f.orchestrator,{executeCliWorker:async(rt:{assistantOutput:string},_:AgentInfo,th:{attempt:number},cwd:string)=>{
+    assert.equal(th.attempt,++count);rt.assistantOutput='已处理这个文件，请核对实际交付。';
+    if (recover && count===5) writeFileSync(path.join(cwd,'api.txt'),'ready');
+    return 0;
+  }});
+  const p=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'实现 API',proposedTasks:[task('api')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:p.planId});const result=await f.report();
+  const run=f.repo.getManagedRun('run_'+p.planId)!;
+  assert.equal(count,recover?5:6);assert.equal(run.attempts!.length,count);assert.equal(run.calls!.length,count);
+  assert.equal(run.attempts!.at(-1)?.receipt,recover?'PASSED':'FAILED');
+  if (!recover) assert.match(result.content,/6\/6/);
+  assert.equal(git(f.root,'status','--porcelain'),'');
+});
+
+test('自愈诊断：真实测试失败定位到唯一交付文件；重验新提交，不召回无关任务',async t=>{
+  const f=fixture(t);const reasons:string[]=[];let docs=0;let reviews=0;
+  writeFileSync(path.join(f.root,'check.cjs'),"require('./api.cjs')();");git(f.root,'commit','-am','trusted test');
+  f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']}});
+  Object.assign(f.orchestrator,{
+    executeCliWorker:async(rt:{assistantOutput:string},_:AgentInfo,th:{title:string;reworkReason?:string},dir:string)=>{
+      rt.assistantOutput='已经更新所需内容，实际变更见候选。';
+      if(th.title==='docs') {docs++;writeFileSync(path.join(dir,'docs.txt'),'docs');}
+      else {reasons.push(th.reworkReason||'');writeFileSync(path.join(dir,'api.cjs'),reasons.length===1?"module.exports=()=>{\n throw new TypeError('PRIVATE_OUTPUT');\n};":"module.exports=()=>true;");}
+      return 0;
+    },
+    getBatchReviewModel:()=>async({prompt}:{prompt:string})=>{
+      reviews++;return JSON.stringify({verdict:'PASS',candidateSha:JSON.parse(prompt).candidateSha,reasons:['api','docs'].map(id=>({message:'引用检查结果',taskIds:[id],criterionIds:[id+':1'],evidenceIds:['diff','check:test']}))});
+    },
+  });
+  const p=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'开发模块',proposedTasks:[task('api',['api.cjs']),task('docs')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:p.planId});await f.report();
+  const r=f.repo.getManagedRun('run_'+p.planId)!;
+  assert.equal(reasons.length,2);assert.match(reasons[1],/api\.cjs:2/);assert.match(reasons[1],/TypeError/);assert.match(reasons[1],/test.*退出码 1/);assert.doesNotMatch(reasons[1],/PRIVATE_OUTPUT|\/Users|\/tmp/);
+  assert.equal(docs,1);assert.equal(reviews,1);assert.equal(r.phase,'PUBLISHED');assert.equal(r.review?.sha,git(f.root,'rev-parse','HEAD'));
+});
+
+test('复核只接收结构化检查，不附带成员输出中的命令或本机路径',async t=>{
+  const f=fixture(t);let sent='';
+  f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']}});
+  Object.assign(f.orchestrator,{
+    executeCliWorker:async(rt:{assistantOutput:string},_:AgentInfo,_th:unknown,dir:string)=>{
+      rt.assistantOutput='文件已生成，手工查看命令 cat /Users/person/PATH_MARKER';
+      writeFileSync(path.join(dir,'api.txt'),'reviewed');return 0;
+    },
+    getBatchReviewModel:()=>async({prompt}:{prompt:string})=>{
+      sent=prompt;return JSON.stringify({verdict:'PASS',candidateSha:JSON.parse(prompt).candidateSha,reasons:[{message:'核对实现',taskIds:['api'],criterionIds:['api:1'],evidenceIds:['diff','check:test']}]});
+    },
+  });
+  const p=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'实现模块',proposedTasks:[task('api')]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:p.planId});await f.report();
+  assert.match(sent,/check:test/);assert.doesNotMatch(sent,/PATH_MARKER|\/Users\/person/);
+});
+
+test('自愈边界：直接派工进程崩溃后保留现场，不自动清理重试',async t=>{
+  const f=fixture(t);let calls=0;
+  Object.assign(f.orchestrator,{executeCliWorker:async(rt:any,_a:AgentInfo,_t:unknown,dir:string)=>{
+    calls++;writeFileSync(path.join(dir,'api.txt'),'partial');rt.awaitingExit=true;rt.onClosed(17);return 17;
+  }});
+  await (f.orchestrator as any).dispatchProposedTasks(f.session.id,[task('api')],'direct');await f.report();
+  assert.equal(calls,1);assert.equal(readFileSync(path.join(f.repo.listThreadsBySession(f.session.id)[0].worktreePath!,'api.txt'),'utf8'),'partial');
+});
+
+test('自愈边界：多文件返工只改问题文件，保留未变的已交付产物',async t=>{
+  const f=fixture(t);let calls=0;let reviews=0;
+  f.repo.saveModelRoutingPolicy({approvedVerificationChecksByWorkspace:{[f.root]:['test']}});
+  Object.assign(f.orchestrator,{
+    executeCliWorker:async(rt:{assistantOutput:string},_a:AgentInfo,_t:unknown,dir:string)=>{
+      calls++; if(calls===1)writeFileSync(path.join(dir,'kept.txt'),'original');
+      writeFileSync(path.join(dir,'api.txt'),'round '+calls);rt.assistantOutput='按本次验收要求写入文件，已检查。';return 0;
+    },
+    getBatchReviewModel:()=>async({prompt}:{prompt:string})=>JSON.stringify({verdict:++reviews===1?'NEEDS_REWORK':'PASS',candidateSha:JSON.parse(prompt).candidateSha,reasons:[{message:'检查 API',taskIds:['api'],criterionIds:['api:1'],evidenceIds:['diff','check:test']}]})
+  });
+  const p=await f.orchestrator.proposeExecutionPlan({sessionId:f.session.id,planMarkdown:'修订',proposedTasks:[task('api',['api.txt','kept.txt'])]});
+  await f.orchestrator.approvePlan(f.session.id,{planId:p.planId});await f.report();assert.equal(calls,2);assert.equal(reviews,2);assert.equal(git(f.root,'show','HEAD:kept.txt'),'original');
+});
+
+test('自愈边界：不得把类型检查缺依赖当成可重写的实现问题',async()=>{
+  const {repairReasons}=await import('../src/supervisor/repair.js');
+  const reasons=repairReasons([{name:'typecheck',exitCode:2,sha:'abc',output:"api.ts(1,8): error TS2307: Cannot find module 'library'"}],'abc',[
+    {taskId:'api',receipt:'PASSED',after:'abc',files:['api.ts']} as any],[task('api',['api.ts'])],'/work');
+  assert.deepEqual(reasons,[]);
+});

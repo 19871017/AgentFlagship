@@ -360,7 +360,7 @@ export class WorktreeManager {
       Array.from(sharedSet).some((link) => rel.startsWith(`${link}/`));
 
     const untrackedRes = await runGit(targetDir, [
-      'ls-files',
+      '-c','core.quotePath=false','ls-files',
       '--others',
       '--exclude-standard',
     ]);
@@ -375,12 +375,12 @@ export class WorktreeManager {
       await runGit(targetDir, ['add', '-N', '--', file]);
     }
 
-    const numstatRes = await runGit(targetDir, ['diff', '--numstat', 'HEAD']);
+    const numstatRes = await runGit(targetDir, ['-c','core.quotePath=false','diff','--no-renames', '--numstat', 'HEAD']);
     if (!numstatRes.ok || !numstatRes.stdout.trim()) {
       return [];
     }
 
-    const statusRes = await runGit(targetDir, ['diff', '--name-status', 'HEAD']);
+    const statusRes = await runGit(targetDir, ['-c','core.quotePath=false','diff','--no-renames', '--name-status', 'HEAD']);
     const statusMap = new Map<string, 'added' | 'modified' | 'deleted'>();
     if (statusRes.ok) {
       for (const line of statusRes.stdout.split(/\r?\n/)) {

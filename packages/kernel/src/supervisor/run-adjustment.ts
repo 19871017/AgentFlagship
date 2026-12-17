@@ -83,7 +83,7 @@ export function suggestAdjustment(input: {
   if (failure) return evidence('检查未通过，缺少失败检查与具体任务的对应记录。请核对检查输出和候选提交，暂不重跑。');
   if (affected.some(id => {
     const row = byId.get(id);
-    return row && (row.attempts >= 3 || row.remaining <= 0);
+    return row && row.remaining <= 0;
   })) return evidence('受影响的任务已用尽尝试次数。请保留已有成果，人工核对。');
   if (scope.size !== affected.length || affected.some(id => {
     const row = byId.get(id);

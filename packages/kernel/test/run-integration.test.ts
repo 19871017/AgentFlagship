@@ -254,3 +254,21 @@ test('does not fall back to running in the original workspace when an explicit b
   assert.equal(git(workspace, 'rev-parse', 'HEAD'), initial);
   assert.equal(git(workspace, 'branch', '--list', 'agentoffice/bad-base'), '');
 });
+
+test('回读与暂存之间内容或文件集合被更改时，错误版本不得进入候选',async t=>{
+  const {workspace,initial,child}=fixture(t);
+  const run=await RunIntegration.open(workspace,'readback');
+  const ctx=child('proof');const file=path.join(ctx.executionPath,'report.txt');
+  writeFileSync(file,'original content');
+  const expected=new Map([['report.txt',git(ctx.executionPath,'hash-object','report.txt')]]);
+  writeFileSync(file,'changed content');
+  await assert.rejects(run.stage(ctx,initial,{readbackBlobs:expected}),/Delivered files changed/);
+  assert.equal(run.sourceRef,initial);assert.equal(git(workspace,'rev-parse','HEAD'),initial);
+});
+
+test('自愈边界：回读后额外删除的文件不能进入候选',async t=>{
+  const {workspace,initial,child}=fixture(t);const run=await RunIntegration.open(workspace,'readback-delete');
+  const ctx=child('proof');rmSync(path.join(ctx.executionPath,'base.txt'));
+  await assert.rejects(run.stage(ctx,initial,{readbackBlobs:new Map()}),/Delivered files changed/);
+  assert.equal(run.sourceRef,initial);
+});

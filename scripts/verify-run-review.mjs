@@ -216,3 +216,39 @@ test('mixed review: a satisfied independent criterion must not enqueue its task'
   assert.equal((await review([change,reason])).verdict,'BLOCKED');
   assert.equal((await review([reason,{...keep,disposition:undefined}])).verdict,'BLOCKED');
 });
+
+const summary = ['ℹ tests 3','ℹ suites 0','ℹ pass 3','ℹ fail 0','ℹ cancelled 0','ℹ skipped 0','ℹ todo 0'].join('\n');
+async function captureEvidence(output, outputTruncated=false) {
+  let payload;
+  const verdict=await reviewRun({...reviewInput,checks:[{name:'test',sha,exitCode:0,output,outputTruncated}]},
+    {callModel:async req=>{payload=JSON.parse(req.prompt);return JSON.stringify(pass);}});
+  return {row:payload?.evidence.checks[0],verdict};
+}
+test('结构化证据：实跑受信 node:test，输出用例结果，不外传命令或日志路径',async t=>{
+  const input=checkRepo(t,{test:'node suite.cjs'});
+  writeFileSync(join(input.cwd,'suite.cjs'),"console.log('HIDDEN_MARK /Users/test/private');const test=require('node:test');for(let n=0;n<3;n++)test('private-case'+n,()=>{});");
+  input.git('add','suite.cjs');input.git('-c','user.name=Test','-c','user.email=verify@example.test','-c','commit.gpgsign=false','commit','-m','tests');
+  const candidateSha=input.git('rev-parse','HEAD').trim();
+  const checks=await runTrustedChecks({...input,candidateSha});assert.equal(checks[0].exitCode,0);
+  let payload;
+  await reviewRun({...reviewInput,candidateSha,checks}, {callModel:async req=>{payload=JSON.parse(req.prompt);return JSON.stringify({...pass,candidateSha});}});
+  const row=payload.evidence.checks[0];assert.equal(row.sha,candidateSha);assert.equal(row.type,'test');assert.equal(row.result,'passed');
+  assert.deepEqual(row.cases,{total:3,passed:3,failed:0,skipped:0,cancelled:0,todo:0});assert.equal(row.truncated,false);assert.equal(row.counts,'reported');
+  assert.doesNotMatch(JSON.stringify(payload),/HIDDEN_MARK|private-case|suite\.cjs|\/Users\/test/);
+});
+test('结构化证据：截断、未识别和非测试检查不能伪造用例数',async()=>{
+  for (const [out,cut] of [[summary,true],['no cases',false]]) {
+    const {row}=await captureEvidence(out,cut);assert.equal(row.counts,'unknown');assert.equal(row.cases,null);assert.equal(row.truncated,cut);
+  }
+});
+test('结构化证据：零用例、统计矛盾、重复摘要不能凭退出码放行',async()=>{
+  for (const text of [summary.replaceAll('3','0'),summary.replace('pass 3','pass 1'),summary+'\n'+summary,summary.replace('pass 3','pass 2').replace('fail 0','fail 1')]) {
+    const {row,verdict}=await captureEvidence(text);assert.equal(verdict.verdict,'BLOCKED');assert.equal(row,undefined);
+  }
+});
+
+test('自愈边界：部分输出包含明确失败，不能视为统计未知后放行',async()=>{
+  for(const cut of [false,true]) {
+    const {verdict,row}=await captureEvidence('# fail 1\n',cut);assert.equal(verdict.verdict,'BLOCKED');assert.equal(row,undefined);
+  }
+});

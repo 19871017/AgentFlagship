@@ -341,6 +341,7 @@ export class RunIntegration {
 
   stage(ctx: WorktreeContext, expectedBase: string, options?: {
     writeScope?: string[];
+    readbackBlobs?: ReadonlyMap<string,string>;
     onIntegrated?: (before: string, after: string, files: string[]) => void;
   }): Promise<{ sha: string; filesChanged: boolean }> {
     return this.serialize(async () => {
@@ -390,6 +391,18 @@ export class RunIntegration {
       const snapshot = await this.childHead(ctx, cwd);
       await assertAncestor(cwd, child, snapshot);
       await assertHistoryScope(cwd, child, snapshot, scope);
+      // Compare the immutable commit, not another read of a mutable working tree.
+      if (options?.readbackBlobs) {
+        const expected=options.readbackBlobs;
+        const actual=paths(await git(cwd,'diff','--no-renames','--name-only','-z',expectedBase,snapshot,'--'));
+        if (actual.length!==expected.size) throw new DeliveryChangedError(actual);
+        for (const file of actual) {
+          const entry=await git(cwd,'--literal-pathspecs','ls-tree','-z',snapshot,'--',file);
+          if (!entry && expected.get(file)==='deleted') continue;
+          const blob=/^100(?:644|755) blob ([a-f0-9]+)\t/.exec(entry)?.[1];
+          if (!blob || expected.get(file)!==blob) throw new DeliveryChangedError([file]);
+        }
+      }
       if (!await git(cwd, 'diff', '--name-only', '-z', expectedBase, snapshot, '--')) {
         options?.onIntegrated?.(this.integratedSha, this.integratedSha, []);
         return { sha: this.integratedSha, filesChanged: false };

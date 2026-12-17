@@ -9,6 +9,7 @@ import {
 import type { DispatchWorkerToolInput, InspectVerifyToolInput, ProposePlanToolInput } from '../mcp/mcp-server.js';
 import { validateTaskGraph } from './task-graph.js';
 import { extractUnifiedAgentResponse } from './cli-output-cleaner.js';
+import { readback } from './readback.js';
 import { verifyTaskDelivery } from './delivery-verifier.js';
 import { isNonRetryableEnvFailure, SOURCE_CODE_FILE_RE, detectVerificationEvidence } from './orchestration-support.js';
 
@@ -265,15 +266,26 @@ export async function collectExecutionReceipt(this: Port, input: InspectVerifyTo
     outputExcerpt,
     files,
     executionPath: runtime?.worktreeCtx?.executionPath,
-    workspacePath: session?.workspacePath,
+    workspacePath: runtime?.worktreeCtx ? undefined : session?.workspacePath,
   });
+  if (!timedOut && !isReadOnly && assignedTask && runtime?.worktreeCtx?.baseCommit) {
+    const ctx=runtime.worktreeCtx;
+    const prior=taskRun?.evidence.attempts.filter(a=>a.taskId===assignedTask.id && a.after && a.receipt==='PASSED').flatMap(a=>a.files ?? []);
+    const result=await readback(ctx.executionPath,assignedTask,files,ctx.baseCommit!,prior);
+    if ('error' in result) {
+      deliveryCheck.passed=false;
+      deliveryCheck.summary='强制回读：'+result.error;
+      deliveryCheck.missingLabels.push('工作树回读');
+      deliveryCheck.checks.push({kind:'file',label:'工作树回读',required:true,ok:false,detail:result.error});
+    } else runtime.readbackBlobs=result.blobs;
+  }
 
   if (!deliveryCheck.passed || timedOut) {
     return {
       status: !timedOut && thread.attempt < thread.maxAttempts ? 'NEEDS_REWORK' : 'FAILED',
       durationMs, filesChanged: files.length, additions, deletions,
       summary: timedOut ? `执行达到 ${timeoutSecLabel} 超时上限；结果未验收` : `交付核验未通过：${deliveryCheck.summary}`,
-      outputExcerpt, testOutput: logs.slice(-800), files, deliveryCheck, verifiedAt: Date.now(),
+      outputExcerpt, testOutput: deliveryCheck.summary, files, deliveryCheck, verifiedAt: Date.now(),
     };
   }
 

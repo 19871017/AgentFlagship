@@ -1,3 +1,4 @@
+import { attemptLimit } from './repair.js';
 import { assertPolicy } from './run-recovery.js';
 import type { RunAttempt } from './run-evidence.js';
 import { randomUUID } from 'node:crypto';
@@ -211,7 +212,7 @@ export function handlePtyResize(this: Port, threadId: string, cols: number, rows
 }
 
 // ============================================================================
-// 子线程生命周期与最多 3 次自动返工状态机
+// 预算以该任务持久化的尝试次数为准。
 // ============================================================================
 
 export async function runThreadLifecycle(this: Port,
@@ -291,7 +292,7 @@ export async function runThreadLifecycle(this: Port,
     const batch = this.runBatches.get(this.threadRunIdMap.get(threadId) ?? '');
     if (!batch || !worktreeCtx.branchName) throw new Error('缺少执行批次或工作树');
     const {run, task, base} = managed;
-    if (run.evidence.attempts.filter(a => a.taskId === task.id).length >= 3) throw new Error('已达尝试上限');
+    if (run.evidence.attempts.filter(a => a.taskId === task.id).length >= attemptLimit(thread.maxAttempts)) throw new Error('已达尝试上限');
     const attempt: RunAttempt = {
       id: randomUUID(), threadId, taskId:task.id, agentId:agent.id, input:base,
       dependencies:Object.fromEntries((task.dependsOn ?? []).map(id => [id, run.commits.get(id)!])),
@@ -351,10 +352,11 @@ export async function runThreadLifecycle(this: Port,
     if (runtime.awaitingExit && !runtime.abortedByUser && attempt.exitCode !== runtime.exitCode) {
       throw new Error('执行器退出码不一致，已保留现场');
     }
-    const checkpoint = agent.kind === 'cli' && runtime.awaitingExit === true && !!attempt.exitedAt &&
+    const crashed = agent.kind === 'cli' && runtime.awaitingExit === true && !!attempt.exitedAt &&
       Number.isSafeInteger(runtime.exitCode) && runtime.exitCode !== 0 && !runtime.abortedByUser &&
-      !runtime.abortController.signal.aborted && !run.cancelled && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
-    const receipt = await this.collectExecutionReceipt({ threadId }, checkpoint);
+      !runtime.abortController.signal.aborted && !run.cancelled;
+    const checkpoint = crashed && !!this.deps.repo.getManagedRun(batch.runId)?.planId;
+    const receipt = await this.collectExecutionReceipt({ threadId }, crashed);
     if (this.shuttingDown) return;
     attempt.receipt = receipt.status;
     if (checkpoint && receipt.status === 'FAILED' && !runtime.abortedByUser && !run.cancelled) {
@@ -376,7 +378,7 @@ export async function runThreadLifecycle(this: Port,
     if (receipt.status === 'PASSED' && !runtime.abortedByUser) {
       const integration = managed.run.integration;
       if (!integration) throw new Error('候选工作树不存在');
-      await integration.stage(worktreeCtx, base, {writeScope:task.writeScope, onIntegrated:(before,after,files) => {
+      await integration.stage(worktreeCtx, base, {writeScope:task.writeScope, readbackBlobs:runtime.readbackBlobs, onIntegrated:(before,after,files) => {
         attempt.fileCount = files.length;
         attempt.files = files.slice(0,64).map(name=>name.slice(0,400));
         attempt.before = before;

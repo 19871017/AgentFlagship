@@ -1,3 +1,4 @@
+import { retriesLeft } from './repair.js';
 import { hasReview, mayCheckTarget, returned } from './delivery.js';
 import type { AgentInfo, RecoveryPreview, RecoveryTask } from '@agent-office/shared';
 import { isDeepStrictEqual } from 'node:util';
@@ -67,7 +68,7 @@ export class RunRecovery {
       const thread = this.repo.getThreadById(run.taskThreads?.[task.id] ?? '');
       const status = active && thread?.status !== 'PENDING' ? (thread?.status === 'DONE' ? 'reuse' : 'running') : 'pending';
       return {id:task.id, title:task.title, status, agentId:locks[task.id] ?? last?.agentId ?? task.agentId,
-        attempts:attempts.length, remaining:Math.max(0,3-attempts.length), files:[],
+        attempts:attempts.length, remaining:retriesLeft(attempts,thread?.maxAttempts), files:[],
         reason:active ? thread?.latestLine ?? '等待派发' : '尚未启动'};
     });
     const preview: RecoveryPreview = {sessionId:run.sessionId, runId:run.runId!, workspace:run.workspaceKey ?? run.workspace,
@@ -173,7 +174,7 @@ export class RunRecovery {
           if (affected.has(row.id) && !row.checkpoint) {
             row.status=row.attempts ? 'retry' : 'waiting'; row.reason='前置或验收输入已变化，需重新执行'; delete row.sha;
           }
-          if (row.status !== 'reuse' && !row.remaining) { row.status='blocked'; row.reason='已用尽 3 次尝试'; }
+          if (row.status !== 'reuse' && !row.remaining) { row.status='blocked'; row.reason='已用尽 '+row.attempts+' 次尝试'; }
           if (row.status === 'pending' && tasks.find(t=>t.id===row.id)?.dependsOn?.some(id=>rows.find(r=>r.id===id)?.status!=='reuse')) {
             row.status='waiting'; row.reason='等待前置交付';
           }

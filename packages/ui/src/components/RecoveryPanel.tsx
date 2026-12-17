@@ -28,7 +28,7 @@ function RelaySummary({ tasks }: { tasks: RecoveryTask[] }) {
       {exits.map(t => (
         <p key={t.id}>
           {t.title} · {t.checkpoint!.agentId} 退出码 {t.checkpoint!.exitCode} · 接手人 {t.agentId} ·
-          {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 3 次尝试'}
+          {t.remaining ? ` 剩余 ${t.remaining} 次` : ' 已用尽 '+t.attempts+' 次尝试'}
         </p>
       ))}
       <p>只带入已核对的交付，旧工作树中的草稿不带入。换人不重置次数。</p>

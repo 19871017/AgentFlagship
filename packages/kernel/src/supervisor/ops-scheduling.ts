@@ -1,3 +1,4 @@
+import { attemptLimit, repairReasons, MAX_RELAY_ATTEMPTS, retriesLeft } from './repair.js';
 import { affectedTasks, canResumeWith, roleMatches } from './run-adjustment.js';
 import { hasReview } from './delivery.js';
 import { criteriaFor, independent, qualityReport } from './quality.js';
@@ -106,7 +107,7 @@ export async function dispatchProposedTasks(this: Port,
         : this.deps.repo.createThread({
             id: `thr_${randomUUID()}`, sessionId, agentId: locked ?? 'pending', agentName: agent?.displayName ?? (locked || '待调度'),
             title: task.title, ...pending, executionSpec: task.executionSpec, targetFiles: task.targetFiles,
-            attachments, logSnapshot: '', attempt: (row?.attempts ?? 0)+1, maxAttempts: 3,
+            attachments, logSnapshot: '', attempt: (row?.attempts ?? 0)+1, maxAttempts: attemptLimit(prior?.maxAttempts),
           });
       if (row?.checkpoint) {
         // 保存排队线程与上一个真实退出的对应关系，重启不能凭空多扣一次尝试。
@@ -259,7 +260,7 @@ export function pumpManagedRun(this: Port, batch: RunBatchState, run: ManagedRun
       const contract = [
         `[执行单] ${task.id} · ${task.role ?? '通用'} · ${agent.displayName} · ${route.modelId}`,
         `[本轮目标] ${batch.userGoal}`, `[候选基线] ${base}`,
-        priorExit?.checkpoint ? `[断点交接] 前次成员 ${JSON.stringify(priorExit.agentId.slice(0,80))}，退出码 ${priorExit.exitCode}；本次 ${history.length+1}/3。旧工作树未交付，不得读取或带入草稿；从当前候选和下列已核对的前置交付重新执行。` : '',
+        priorExit?.checkpoint ? `[断点交接] 前次成员 ${JSON.stringify(priorExit.agentId.slice(0,80))}，退出码 ${priorExit.exitCode}；本次 ${history.filter(a=>a.checkpoint).length+1}/${MAX_RELAY_ATTEMPTS}。旧工作树未交付，不得读取或带入草稿；从当前候选和下列已核对的前置交付重新执行。` : '',
         ...(task.dependsOn ?? []).map(dep => {
           const prior = this.deps.repo.getThreadById(run.threads.get(dep) ?? '');
           const sha = run.commits.get(dep);
@@ -387,12 +388,16 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
     } else if (candidate && sha && relay) {
       phase = 'INTERRUPTED';
       run.evidence.blockReason = 'WORK_INCOMPLETE';
-      const exhausted = exits.some(t => run.evidence.attempts.filter(a => a.taskId === t.id).length >= 3);
+      const exhausted = exits.some(t => !retriesLeft(run.evidence.attempts.filter(a => a.taskId === t.id),this.deps.repo.getThreadById(run.threads.get(t.id)!)?.maxAttempts));
       result = `${exits.length} 项 CLI 异常退出，已保留候选和未交付的工作树，未自动重试或合入。` +
-        (exhausted ? '有任务已用尽 3 次尝试，请人工核对。' : '请在断点接力中核对后再续做。');
+        (exhausted ? '有任务已用尽尝试预算，请人工核对。' : '请在断点接力中核对后再续做。');
     } else if (!candidate || !sha || failed.length) {
       run.evidence.blockReason = 'WORK_INCOMPLETE';
-      result = '本轮存在未完成或未交付任务，未合入。';
+      const limits = failed.flatMap(t => {
+        const thread=this.deps.repo.getThreadById(run.threads.get(t.id) ?? '');
+        return thread && thread.attempt>=thread.maxAttempts ? [t.id+' 已用尽 '+thread.attempt+'/'+thread.maxAttempts+' 次尝试：'+(thread.receipt?.summary ?? '未交付').slice(0,180)] : [];
+      });
+      result = '本轮存在未完成或未交付任务，未合入。'+limits.join('；');
     } else if (!changed) {
       const requiresCode = run.tasks.some(t => t.role === 'implement' || t.role === 'docs') || shouldSplitVerificationTask(batch.userGoal, [], run.tasks.flatMap(t => t.targetFiles));
       phase = requiresCode ? 'BLOCKED' : 'NO_CHANGES';
@@ -450,7 +455,7 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
           objective: batch.userGoal, taskIds: run.tasks.map(t => t.id), candidateSha: sha, diff,
           acceptanceCriteria: criteriaFor(run.tasks),
           requiredChecks: approved, checks,
-          workerSummaries: run.tasks.map(t => ({taskId: t.id, summary: this.deps.repo.getThreadById(run.threads.get(t.id)!)?.receipt?.outputExcerpt?.slice(0, 700) ?? ''})),
+          // Member prose can contain raw commands and local paths; only send verified evidence.
         }, { callModel:async request=>{
           const start=Date.now();
           meter.input=estimateTokenCount(request.system+'\n'+request.prompt);
@@ -464,6 +469,11 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
           }
           return response;
         }, timeoutMs: 120_000, signal: run.controller.signal });
+        if (verdict.verdict==='NEEDS_REWORK' && !run.prepareLock && !run.controller.signal.aborted &&
+            checks.some(c=>c.exitCode!==null && c.exitCode!==0) && stillApproved()) {
+          const reasons=repairReasons(checks,sha,run.evidence.attempts,run.tasks,candidate.executionPath);
+          if (reasons.length) verdict={...verdict,reasons};
+        }
         if(meter.status==='pending') meter.status=run.controller.signal.aborted?'interrupted':'failed';
         run.evidence.quality = qualityReport(run.tasks,run.evidence.attempts,run.supervisorId,sha,approved,meter.attempt,verdict);
         run.evidence.review = {sha, checks: checks.filter(c => c.exitCode === 0).map(c => c.name),
@@ -507,7 +517,11 @@ export async function finishManagedRun(this: Port, batch: RunBatchState): Promis
           result = run.evidence.resumed ? '主控验收通过，等待单独确认合入。' : '主控验收通过；本次派发未授权自动合入。';
         } else {
           phase = verdict.verdict === 'NEEDS_REWORK' ? 'NEEDS_REWORK' : 'BLOCKED';
-          result = verdict.verdict === 'NEEDS_REWORK' ? '本轮需要返工，候选未合入。' : '证据检查未完成或主控无法确认，候选未合入。';
+          const exhausted=run.tasks.flatMap(t=>{
+            const th=this.deps.repo.getThreadById(run.threads.get(t.id) ?? '');
+            return th && th.attempt>=th.maxAttempts ? [t.id+' '+th.attempt+'/'+th.maxAttempts] : [];
+          });
+          result = verdict.verdict === 'NEEDS_REWORK' ? '本轮需要返工，候选未合入。'+(exhausted.length?'已用尽尝试：'+exhausted.join('、'):'') : '证据检查未完成或主控无法确认，候选未合入。';
         }
         if (run.evidence.blockReason === 'MISSING_DEPENDENCY') result = '候选环境缺少已声明的依赖。保留交付，请准备独立依赖后重新验收，未合入。';
         if (verified) result += `\n\n验证（同一候选提交）：${verified}。`;

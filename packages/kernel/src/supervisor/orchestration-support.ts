@@ -32,6 +32,7 @@ export interface ThreadRuntimeState {
   sessionId: string;
   agentId: string;
   worktreeCtx?: WorktreeContext;
+  readbackBlobs?: Map<string,string>;
   abortController: AbortController;
   abortedByUser: boolean;
   paused: boolean;
